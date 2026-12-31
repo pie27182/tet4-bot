@@ -4,13 +4,13 @@ import asyncio
 import json
 import logging
 import time
-from random import Random
 
-from . import model
+from . import items, model
 from .adaptive import Adaptation
 from .attack import CLEARS, CLEAR_LINES, COMBOS, NOTHING, clear_kind, lines_sent
-from .engine import HIDDEN, Bag, Board, Falling, plan
+from .engine import HIDDEN, TON, Bag, Board, Falling, Placement, plan
 from .protocol import Failure, Wire, board_recipient, check, directory, json_request, send_json
+from .tbp import Engine
 
 log = logging.getLogger("tet4bot")
 START = "Room_OrderTypeLetsGameStartOkTetris"
@@ -20,21 +20,23 @@ SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
 PRESETS = {"easy": 22, "normal": 42, "hard": 65}
 MODES = ("classic", "model")
-USAGE = ("play", "join ROOM", "follow NICK", "stop", "leave", "create [auto]", "start",
+USAGE = ("play", "join ROOM", "follow NICK", "stop", "leave", "create [items] [auto]", "start", "team 0/1/2/3",
          "mode classic/model", "level easy/normal/hard", "speed PPM", "status", "claim", "release",
          "help")
 COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
 HELP = "Commands: " + " | ".join(USAGE)
 OPTIONS = "N000MNN"
+ITEM_MESSAGES = ("Room_OrderTypeItemUseTetris", "Room_OrderTypeItemReflectTetris",
+                 "Room_OrderTypeSwitchMatrixTetris")
 
 
 def supported(options):
-    return len(options) >= 5 and options[:3] == "N00" and options[4] == "M"
+    return len(options) >= 5 and options[:3] in ("N00", "Y00") and options[4] == "M"
 
 
 class Bot:
-    def __init__(self, host, channel, account, nick, controllers=(), tls=True, seed=0,
-                 level="normal", speed=None, mode="classic"):
+    def __init__(self, host, channel, account, nick, controllers=(), tls=True, seed=None,
+                 level="normal", speed=None, mode="classic", engine=None):
         self.host, self.channel, self.account, self.nickname = host, channel, account, nick
         self.controllers = set(controllers)
         self.controller = None
@@ -44,9 +46,13 @@ class Bot:
         self.level, self.ppm = level, speed or PRESETS[level]
         self.model_limit = speed or 120
         self.mode = mode
+        self.engine = Engine(engine) if engine else None
+        seed = int(time.time()) if seed is None else seed
         self.bag = Bag(seed)
-        self.holes = Random(seed + 1)
+        self.random = self.bag.random
         self.rooms, self.members, self.players, self.watching = {}, {}, set(), set()
+        self.teams = {}
+        self.round_teams = {}
         self.room_id = self.seat = None
         self.room_options, self.room_host = "", ""
         self.lobby = self.game = self.whisper = None
@@ -62,6 +68,14 @@ class Bot:
         self.remote_lines = {}
         self.adaptation = Adaptation()
         self.overflow = False
+        self.item_round = False
+        self.inventory = []
+        self.effects = {}
+        self.reflecting = []
+        self.upcoming = None
+        self.marks = {}
+        self.blind = 0
+        self.bomb_at = 0
 
     async def run(self, password, register=False):
         tasks = []
@@ -107,6 +121,8 @@ class Bot:
                 if wire:
                     wire.close()
             await asyncio.gather(*all_tasks, return_exceptions=True)
+            if self.engine:
+                await self.engine.close()
 
     def reply(self, source, who, message):
         log.info("%s: %s", who, message)
@@ -213,20 +229,29 @@ class Bot:
             self.follow, self.target = None, 0
             self.auto_starter = None
             return "Returning to the lobby after the current round."
-        if command == "create" and (not args or args == ["auto"]):
+        if command == "create" and args in ([], ["auto"], ["items"], ["items", "auto"]):
             if self.room_id is not None or self.pending:
                 raise Failure("Leave the current room first.")
             self.follow, self.target, self.pending = None, None, "create"
             self.create_reply = source, who
-            self.auto_starter = who if args else None
+            self.auto_starter = who if "auto" in args else None
+            options = "Y" + OPTIONS[1:] if "items" in args else OPTIONS
             self.lobby.say("Channel_AutoEnterRoomToS", member=self.nickname, room=0xFFFFFFFF,
-                           title="Tet4 Bot", options=OPTIONS, limit=6, k200e="G", **self.channel_fields)
-            if args:
-                return f"Creating a public No Item room; I'll start when {who} joins."
-            return "Creating a public No Item room."
+                           title="Tet4 Bot", options=options, limit=6, k200e="G", **self.channel_fields)
+            kind = "Item" if "items" in args else "No Item"
+            if self.auto_starter:
+                return f"Creating a public {kind} room. I'll start when {who} joins."
+            return f"Creating a public {kind} room."
         if command == "start" and not args:
             self.start_round()
             return "Starting the round."
+        if command == "team":
+            if value not in ("0", "1", "2", "3") or not self.game or self.seat is None:
+                raise Failure("Join a room and choose team 0, 1, 2 or 3.")
+            if self.round_active:
+                raise Failure("Wait until the round ends to change team.")
+            self.change_team(int(value))
+            return f"Team: {value}."
         if command == "mode":
             if value not in MODES:
                 raise Failure("Choose classic or model.")
@@ -269,13 +294,17 @@ class Bot:
         if not self.game or self.room_host != self.nickname or self.seat is None:
             raise Failure("Only the room host can start.")
         if self.round_active or not supported(self.room_options):
-            raise Failure("Wait for a plain No Item round.")
+            raise Failure("Wait for an Item or No Item round without a map.")
         players = [self.members.get(seat, "") if seat not in self.watching else ""
                    for seat in range(6)]
         if sum(bool(member) for member in players) < 2:
             raise Failure("The room needs at least two players.")
+        teams = {self.teams.get(seat, 0) for seat, name in enumerate(players) if name}
+        if teams != {0} and (0 in teams or len(teams) < 2):
+            raise Failure("Assign everyone to at least two teams, or select free-for-all.")
         self.game.say("Room_OrderTypeLetsGameStartTetris", seat=self.seat,
-                      players=players, teams=[0] * 6, map="노맵", _5=1)
+                      players=players, teams=[self.teams.get(seat, 0) for seat in range(6)],
+                      map="노맵", _5=1)
         self.auto_starter = None
 
     def available(self, number, waiting=False):
@@ -283,7 +312,7 @@ class Bot:
         if room is None or not room.state:
             raise Failure("That room is not in the lobby.")
         if not supported(room.options):
-            raise Failure("Choose No Item, without teams or a map.")
+            raise Failure("Choose Item or No Item without a map.")
         if room.private or room.options[6:7] == "F":
             raise Failure("Choose a public room without a password.")
         if not waiting and (room.playing or len(room.players) >= room.limit):
@@ -411,10 +440,21 @@ class Bot:
                             self.target = self.follow = None
                         return
                     self.members.pop(body.seat, None)
+                    self.teams.pop(body.seat, None)
                     self.room_host = body.host
                     self.players.discard(body.seat)
                 elif event == "Room_GetRoomInfoToC":
                     self.room_options = body.info.options
+                elif event == "Room_OrderTypeChangeTeamTetris" and body.team in range(4):
+                    self.teams[body.seat] = body.team
+                elif (event == "Room_OrderTypeBasicDataTetris" and not self.round_active
+                      and body.seat in self.members and body._3 in range(4)):
+                    destination = getattr(body, "_5", body.to)
+                    if destination == self.seat:
+                        self.teams[body.seat] = body._3
+                elif (event == "Room_OrderTypeTeamSetAutoTetris" and body.seat == self.seat
+                      and body.team in range(4) and not self.round_active):
+                    self.change_team(body.team)
                 elif event == "Chatting_ChatStringToC":
                     self.command("room", body.member, body.k41e)
                 elif event == SPEED and body.kind == 6:
@@ -423,6 +463,8 @@ class Bot:
                     self.share_board(wire, body.value)
                 elif event == "Room_OrderTypeGarbageSendTetris":
                     self.receive_attack(wire, body)
+                elif self.item_round and self.seat in self.players and event in ITEM_MESSAGES:
+                    self.receive_item_message(wire, event, body)
                 elif (event == "Room_OrderTypePolyMinoPutTetris"
                       and self.mode == "model" and self.board is not None):
                     if body.seat in self.players and body.seat in self.adaptation.samples:
@@ -445,6 +487,7 @@ class Bot:
             self.end_round()
             wire.close()
             self.members.clear()
+            self.teams.clear()
             self.watching.clear()
             self.game = self.game_reader = self.seat = self.room_id = None
             self.leaving = False
@@ -452,8 +495,10 @@ class Bot:
 
     def end_round(self):
         self.round_active = False
+        self.item_round = False
         self.board = self.falling = None
         self.players.clear()
+        self.round_teams.clear()
         self.adaptation.samples.clear()
         if self.play:
             self.play.cancel()
@@ -465,15 +510,24 @@ class Bot:
         self.players = {seat for seat, name in enumerate(body.players) if name}
         if self.seat not in self.players:
             return
-        if not supported(self.room_options) or body.map not in ("", "노맵") or body.random or any(body.teams):
+        if not supported(self.room_options) or body.map not in ("", "노맵") or body.random:
             log.info("Room rules changed. Sitting out this round.")
             wire.say(OUT, seat=self.seat, out=1)
             return
         self.board = Board()
+        self.round_teams = dict(enumerate(body.teams))
+        self.item_round = self.room_options[0] == "Y"
+        self.inventory.clear()
+        self.effects.clear()
+        self.reflecting.clear()
+        self.upcoming = None
+        self.marks.clear()
+        self.blind = 0
+        self.bomb_at = time.monotonic() + COUNTDOWN + 1
         self.cleared_lines = self.longest_combo = 0
         self.remote_lines = {}
         if self.mode == "model":
-            opponents = {seat: body.players[seat] for seat in self.players - {self.seat}}
+            opponents = {seat: body.players[seat] for seat in self.opponents()}
             self.adaptation.begin(opponents, time.monotonic() + COUNTDOWN)
         self.overflow = False
         self.play = asyncio.create_task(self.play_round(wire, self.seat))
@@ -482,12 +536,15 @@ class Bot:
         lines, hole = body._1, body._2
         if not self.board or body.seat == self.seat:
             return
-        if body.seat not in self.players or not 1 <= lines <= 20 or not 0 <= hole < 10:
+        if body.seat not in self.opponents() or not 1 <= lines <= 20 or not 0 <= hole < 10:
             return
         if sample := self.adaptation.samples.get(body.seat):
             sample.garbage.append((time.monotonic(), lines))
         if self.seat not in self.players:
             return
+        self.raise_field(wire, lines, hole)
+
+    def raise_field(self, wire, lines, hole):
         for _ in range(lines):
             self.overflow |= any(self.board.rows[0])
             self.board = self.board.rise((hole,))
@@ -495,13 +552,122 @@ class Bot:
                 self.overflow = True
         wire.say("Room_OrderTypeLineUpTetris", _2=self.seat, _3=hole, _4=lines)
 
+    def receive_item_message(self, wire, event, body):
+        if event == "Room_OrderTypeSwitchMatrixTetris":
+            source, target = body._0, body._1
+            if source == self.seat and target in self.opponents():
+                visible = body._3
+            elif target == self.seat and source in self.opponents():
+                visible = body._2
+            else:
+                return
+            if len(visible) != 200:
+                return
+            self.board = Board(Board().rows[:HIDDEN] +
+                               tuple(tuple(visible[i:i + 10]) for i in range(0, 200, 10)))
+            self.falling = None
+            wire.say("Room_OrderTypeSwitchResultTetris", _0=self.seat, _2=list(visible))
+            return
+        if body.seat not in self.players or body.seat == self.seat or body._1 != self.seat:
+            return
+        item = body._2
+        if item > 22:
+            return
+        now = time.monotonic()
+        if self.effect_on(12, now) and body.seat in self.opponents() and item != 7:
+            self.reflecting.append((now + 1, body.seat, item))
+            return
+        self.apply_item(wire, item, event == "Room_OrderTypeItemUseTetris" and bool(body._4))
+
+    def effect_on(self, item, now):
+        return self.effects.get(item, 0) > now
+
+    def mark_next(self, value):
+        if self.upcoming is None or self.upcoming == TON:
+            return
+        free = [cell for cell in Placement(self.upcoming).cells if cell not in self.marks]
+        if free:
+            self.marks[free[self.random.below(len(free))]] = value
+
+    def fix_after_item(self):
+        if self.falling:
+            self.overflow |= not self.falling.lift(self.board)
+            self.falling.turn = 0
+
+    def apply_item(self, wire, item, amplified=False):
+        wire.say("Room_OrderTypeItemApplyTetris", seat=self.seat, _1=item, _2=int(amplified))
+        now = time.monotonic()
+        if item in items.SHIELDED and self.effect_on(19, now):
+            return
+        if item in (0, 1):
+            self.raise_field(wire, (item + 1) * (2 if amplified else 1), self.random.below(10))
+        elif item == 2:
+            self.mark_next(0x2E)
+            if amplified:
+                self.mark_next(0x2E)
+        elif item in items.TIMERS:
+            self.effects[item] = now + (5.4 if item == 4 and amplified else items.TIMERS[item])
+            if item in (12, 19):
+                self.effects.pop(31 - item, None)
+        elif item == 9:
+            self.blind = 6
+        elif item == 14:
+            self.upcoming = TON
+            self.marks.clear()
+        elif item == 20:
+            self.effects = {12: self.effects.get(12, 0)}
+            self.blind = 0
+        elif item != 7:
+            self.board = items.effect(self.board, item, amplified)
+        self.fix_after_item()
+
+    def use_item(self, wire):
+        if not self.inventory:
+            return
+        item = self.inventory.pop(0)
+        if item == 7:
+            wire.say("Room_OrderTypeItemRemoveTetris", seat=self.seat, _1=0)
+            return
+        opponents = sorted(self.opponents())
+        if item < 10 and not opponents:
+            return
+        now = time.monotonic()
+        target = self.seat if item >= 10 else opponents[self.random.below(len(opponents))]
+        targets = [target]
+        if self.effect_on(22, now) and item not in (7, 17, 22):
+            team = self.round_teams.get(target, 0)
+            others = {seat for seat in self.players if self.round_teams.get(seat) == team} if team else (
+                self.players - {self.seat})
+            targets = sorted(others - {target}) + targets
+        amplified = self.effect_on(21, now)
+        for i, seat in enumerate(targets):
+            wire.say("Room_OrderTypeItemUseTetris", seat=self.seat, _1=seat, _2=item,
+                     _3=0, _4=int(amplified), _5=int(i > 0))
+        if self.seat in targets:
+            self.apply_item(wire, item, amplified)
+
+    def tick_items(self, wire, now):
+        while self.reflecting and self.reflecting[0][0] <= now:
+            _, seat, item = self.reflecting.pop(0)
+            self.effects.pop(12, None)
+            if seat in self.players:
+                wire.say("Room_OrderTypeItemReflectTetris", seat=self.seat, _1=seat, _2=item)
+        while self.bomb_at <= now:
+            self.bomb_at += 1
+            if not any(0x27 <= cell <= 0x2E for row in self.board.rows for cell in row):
+                continue
+            self.board = items.bombs(self.board)
+            wire.say("Room_OrderTypeCheckBombTetris", seat=self.seat)
+            self.fix_after_item()
     def share_board(self, wire, to):
         if to not in self.members or to == self.seat:
             return
         playing = self.board is not None and self.seat in self.players
         board = self.board if playing else Board()
+        held = self.inventory if playing and self.item_round else []
         wire.say("Room_OrderTypeBasicDataTetris", seat=self.seat, _1=int(playing),
-                 _2=int(self.round_active), _6=[0] * 12,
+                 _2=int(self.round_active), _3=self.round_teams.get(self.seat, 0), _4=len(held),
+                 _6=held + [0] * (12 - len(held)),
                  _7=[cell for row in board.rows[HIDDEN:] for cell in row],
                  _8=[cell for row in board.rows[:HIDDEN] for cell in row],
                  _11=255, _12=self.cleared_lines, **board_recipient(to, self.longest_combo))
@@ -509,25 +675,39 @@ class Bot:
     def attack(self, wire, seat, lines, kind):
         if lines:
             wire.say("Room_OrderTypeGarbageSendTetris", seat=seat, _1=lines,
-                     _2=self.holes.randrange(10), _3=kind)
+                     _2=self.random.below(10), _3=kind)
 
     async def play_round(self, wire, seat):
         await asyncio.sleep(COUNTDOWN)
-        kind, upcoming = self.bag.next(), self.bag.next()
+        self.upcoming = self.bag.next()
+        kind, marks = self.advance_piece()
         tetrises = tspins = streak = sent = 0
         back_to_back = False
         start = time.monotonic()
-        while self.players - {seat} and not self.overflow:
+        while self.opponents() and not self.overflow:
             falling = self.falling = Falling(kind)
             if not self.board.fits(falling.piece):
-                wire.say("Room_OrderTypePolyMinoPutPieceTetris", seat=seat, **falling.piece.wire())
+                if kind != TON:
+                    wire.say("Room_OrderTypePolyMinoPutPieceTetris", seat=seat,
+                             **falling.piece.wire(marks))
                 break
-            if not await self.place(falling, upcoming, seat, back_to_back):
+            if not await self.place(wire, falling, back_to_back, streak):
+                if self.falling is None and self.opponents() and not self.overflow:
+                    kind, marks = self.advance_piece()
+                    continue
                 break
             placement, board = falling.piece, self.board
             self.falling = None
-            wire.say("Room_OrderTypePolyMinoPutTetris", seat=seat, **placement.wire())
-            self.board, clear = board.lock(placement)
+            if kind == TON:
+                wire.say("Room_OrderTypeTon10Tetris", seat=seat, _1=placement.x & 0xFFFFFFFF,
+                         _2=placement.y & 0xFFFFFFFF)
+                self.board = items.crush(board, placement.x, placement.y)
+                streak = 0
+                kind, marks = self.advance_piece()
+                continue
+            wire.say("Room_OrderTypePolyMinoPutTetris", seat=seat, **placement.wire(marks))
+            field = board.with_piece(placement, marks)
+            self.board, clear = field.cleared()
             spin = board.spin(placement, falling.turn)
             tspins += bool(spin)
             kind_clear = clear_kind(clear, spin, back_to_back)
@@ -548,38 +728,88 @@ class Bot:
                     wire.say("Room_OrderTypeComboTetris", seat=seat, _1=streak - 1, _2=combo)
                     self.attack(wire, seat, combo, 0x80)
                 sent += attack + combo
+                if self.item_round:
+                    self.collect_items(wire, field, streak)
             else:
                 streak = 0
-            kind, upcoming = upcoming, self.bag.next()
+            if self.item_round:
+                self.blind = max(0, self.blind - 1)
+                self.use_item(wire)
+            kind, marks = self.advance_piece()
         elapsed = max(time.monotonic() - start, .001)
         wire.say(OUT, seat=seat, out=1, lines=self.cleared_lines, tetrises=tetrises, tspins=tspins,
                  max_combo=self.longest_combo, time=int(elapsed * 1000),
                  speed=self.cleared_lines * 60 / elapsed, attack_lines=sent,
                  attack_speed=sent * 60 / elapsed)
         self.players.discard(seat)
+
+    def advance_piece(self):
+        kind, marks = self.upcoming, self.marks
+        self.upcoming = self.bag.next()
+        self.marks = {}
+        return kind, marks
+
+    def collect_items(self, wire, field, combo):
+        for row in field.rows:
+            if not all(row):
+                continue
+            for cell in row:
+                if 0x10 <= cell <= 0x26 and len(self.inventory) < 6:
+                    item = cell - 0x10
+                    self.inventory.append(item)
+                    wire.say("Room_OrderTypeItemGetTetris", seat=self.seat, _1=item, _2=0)
+        if (item := items.roll(combo, self.random)) is not None:
+            self.mark_next(item + 0x10)
+
     def adaptive_target(self, now):
         opponents = self.players & self.adaptation.samples.keys()
         selected = {self.controller} if self.controller else self.controllers
         preferred = {seat for seat in opponents if self.adaptation.samples[seat].name in selected}
         return self.adaptation.target(preferred or opponents, now, self.model_limit)
 
-    async def place(self, falling, upcoming, seat, chain):
+    def change_team(self, team):
+        self.teams[self.seat] = team
+        self.game.say("Room_OrderTypeChangeTeamTetris", seat=self.seat, team=team)
+
+    def opponents(self):
+        own = self.round_teams.get(self.seat, 0)
+        return {seat for seat in self.players if seat != self.seat
+                and (not own or self.round_teams.get(seat) != own)}
+
+    async def place(self, wire, falling, chain, streak):
         last = at = born = time.monotonic()
         model_mode = self.mode == "model"
         pace, power = self.adaptive_target(born) if model_mode else (self.ppm, 0)
         planned, keys = None, ()
-        while self.players - {seat} and not self.overflow:
+        external = model_mode and self.engine and power >= .55 and self.room_options[0] == "N"
+        while self.opponents() and not self.overflow and self.falling is falling:
+            now = time.monotonic()
+            if self.item_round:
+                self.tick_items(wire, now)
+            dark = self.item_round and self.effect_on(4, now)
+            upcoming = self.upcoming if not self.blind and self.upcoming != TON else None
             board, piece = self.board, falling.piece
-            if (board, piece) != planned:
-                if model_mode:
-                    answer = await asyncio.to_thread(model.plan, board, piece, power=power,
-                                                     upcoming=upcoming, players=len(self.players),
-                                                     chain=chain, turn=falling.turn)
+            if (board, piece, upcoming, dark) != planned:
+                if dark:
+                    answer = None
+                elif piece.kind == TON:
+                    answer = board.landing(piece), ("drop",)
+                elif model_mode:
+                    answer = None
+                    if external:
+                        external = False
+                        answer = await self.engine.suggest(board, piece, upcoming, falling.turn,
+                                                           streak, chain)
+                    if answer is None:
+                        answer = await asyncio.to_thread(model.plan, board, piece, power=power,
+                                                         upcoming=upcoming, players=len(self.players),
+                                                         chain=chain, turn=falling.turn)
                 else:
-                    answer = await asyncio.to_thread(plan, board, piece, upcoming, self.level)
-                if board is not self.board or piece != falling.piece:
+                    level = "normal" if upcoming is None and self.level == "hard" else self.level
+                    answer = await asyncio.to_thread(plan, board, piece, upcoming, level)
+                if board is not self.board or piece != falling.piece or self.falling is not falling:
                     continue
-                planned = board, piece
+                planned = board, piece, upcoming, dark
                 keys = answer[1] if answer else ()
             now = time.monotonic()
             action = None
@@ -589,11 +819,17 @@ class Bot:
                 at = now + (.033 if action == "down" else .075)
             other_lines = [count for other, count in self.remote_lines.items() if other in self.players]
             level = min(14, max([self.cleared_lines, *other_lines]) // 10)
+            if self.item_round:
+                if self.effect_on(3, now):
+                    level += max(2, 5 - level // 2)
+                if self.effect_on(18, now):
+                    level -= 1 if level < 4 else 3
+                level = min(14, level)
             expected = board.control(piece, action) if action and action != "drop" else None
             if falling.step(board, now - last, level, action):
                 return True
             if expected == falling.piece:
-                planned = board, falling.piece
+                planned = board, falling.piece, upcoming, dark
             last = now
             await asyncio.sleep(.015)
         return False

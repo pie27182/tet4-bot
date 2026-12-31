@@ -2,15 +2,15 @@
 
 from collections import deque
 from dataclasses import dataclass
-from random import Random
 
 WIDTH, HEIGHT, HIDDEN = 10, 20, 20
 EMPTY = (0,) * WIDTH
+TON = 7
 # Tet4 piece IDs, colors and four-by-four wire boxes.
 SHAPES = ("0100/1110", "0110/0110", "0000/1111", "0010/1110",
-          "1000/1110", "1100/0110", "0110/1100")
-COLORS = (7, 3, 5, 2, 6, 1, 4)
-SIDES = (3, 0, 4, 3, 3, 3, 3)
+          "1000/1110", "1100/0110", "0110/1100", "1111/1111")
+COLORS = (7, 3, 5, 2, 6, 1, 4, 49)
+SIDES = (3, 0, 4, 3, 3, 3, 3, 0)
 
 
 def rotations(kind):
@@ -48,10 +48,18 @@ class Placement:
     def cells(self):
         return PIECES[self.kind][self.rotation]
 
-    def wire(self):
+    def colored(self, marks):
+        marked = {}
+        for (x, y), value in marks.items():
+            for _ in range(self.rotation):
+                x, y = SIDES[self.kind] - 1 - y, x
+            marked[x, y] = value
+        return ((x, y, marked.get((x, y), COLORS[self.kind])) for x, y in self.cells)
+
+    def wire(self, marks=None):
         result = [0] * 16
-        for x, y in self.cells:
-            result[y * 4 + x] = COLORS[self.kind]
+        for x, y, cell in self.colored(marks or {}):
+            result[y * 4 + x] = cell
         return dict(_1=self.kind, _2=result, _3=self.x & 0xFFFFFFFF, _4=self.y & 0xFFFFFFFF)
 
 
@@ -66,11 +74,17 @@ class Board:
         return all(self.free(piece.x + x, piece.y + y) for x, y in piece.cells)
 
     def lock(self, piece):
+        return self.with_piece(piece, {}).cleared()
+
+    def with_piece(self, piece, marks):
         field = [list(row) for row in self.rows]
-        for x, y in piece.cells:
-            field[piece.y + y + HIDDEN][piece.x + x] = COLORS[piece.kind]
-        filled = sum(all(row) for row in field)
-        rows = (EMPTY,) * filled + tuple(tuple(row) for row in field if not all(row))
+        for x, y, cell in piece.colored(marks):
+            field[piece.y + y + HIDDEN][piece.x + x] = cell
+        return Board(tuple(map(tuple, field)))
+
+    def cleared(self):
+        filled = sum(all(row) for row in self.rows)
+        rows = (EMPTY,) * filled + tuple(row for row in self.rows if not all(row))
         return Board(rows), filled
 
     def rise(self, columns):
@@ -89,7 +103,7 @@ class Board:
 
     def rotate(self, piece, action):
         kind, rotation, x, y = piece.kind, piece.rotation, piece.x, piece.y
-        if kind == 1:
+        if not SIDES[kind]:
             return None, 0
         turn = (rotation + (1 if action == "cw" else -1)) % 4
         centers = LONG if kind == 2 else COMMON
@@ -252,13 +266,23 @@ class Falling:
         return True
 
 
+class GameRandom:
+    """Microsoft C runtime rand, used by the desktop's local game (0x4e7840)."""
+
+    def __init__(self, seed):
+        self.state = seed & 0xFFFFFFFF
+
+    def below(self, limit):
+        self.state = (214013 * self.state + 2531011) & 0xFFFFFFFF
+        return ((self.state >> 16) & 0x7FFF) % limit
+
+
 class Bag:
     def __init__(self, seed):
-        self.random = Random(seed)
+        self.random = GameRandom(seed)
         self.available = []
 
     def next(self):
         if not self.available:
-            self.available = list(range(len(PIECES)))
-            self.random.shuffle(self.available)
-        return self.available.pop()
+            self.available = list(range(TON))
+        return self.available.pop(self.random.below(len(self.available)))

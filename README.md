@@ -50,7 +50,9 @@ Repeat the flag for additional controllers.
 | `leave` | Return to the lobby after the current round |
 | `create` | Create and enter a public No Item room from the lobby |
 | `create auto` | Create and enter a room, then start the first round when the controller who sent the command joins |
+| `create items` | Create a public Item room. Append `auto` to start when the controller joins |
 | `start` | Start a round when the bot is host and at least two players are ready |
+| `team 1` | Pick team 1–3, or 0 for free-for-all, while waiting |
 | `mode model` | Switch to the learned placement policy and adaptive pace between rounds |
 | `mode classic` | Switch back to the original search and fixed pace between rounds |
 | `level easy` | Choose the classic search level and its default pace |
@@ -62,12 +64,16 @@ The bot replies with the room number after entering. With `create auto`, other p
 can join but only the requesting controller triggers the first round. `stop`
 cancels that automatic start and `start` starts later rounds.
 
-The supported format is public No Item, free-for-all, with no map and no password.
-A room switch waits until the server ends the round. The bot answers in the chat that
-received the command. `follow` joins only rooms in that supported format: while the player
-is in the lobby, in an Item room, in a private or full room, or in a round already under
-way, the bot stays where it is until the player's room becomes eligible. The `follow` and
-`status` replies say when the bot is waiting or why it cannot enter.
+The bot can join public Item and No Item rooms with up to six players, in free-for-all
+or teams, on No Map. It ignores regular garbage from teammates. Race, Survival,
+Painting, named maps and password rooms are outside this implementation. A room switch
+waits until the round ends. The `follow` and `status` replies say when the bot is waiting
+or why it cannot enter.
+
+Item rooms use the desktop combo roll and marked cells, with six inventory slots. The bot
+handles incoming timed and field effects and can claim and use items from cleared rows.
+It accepts a field swap sent by another player and discards a field-swap item it collects.
+Reflecting field swaps and emblem-extended inventories are unsupported.
 
 ## How it plays
 
@@ -101,6 +107,37 @@ normal room messages. T-spins use the desktop's kick and corner checks and the c
 collapse and garbage values. The bot plays without Hold or an opening book.
 Classic search is deterministic for the same board, bag seed and difficulty.
 In multiplayer, the arrival time of an opponent's attack affects the board and available moves.
+
+### Optional stronger engine
+
+The bundled DQN runs without another program. To try the separately licensed
+[Cold Clear](https://github.com/MinusKelvin/cold-clear) search engine, build its native
+TBP binary with `cargo build --release -p cc-tbp` in the upstream checkout and pass
+`--mode model --engine /path/to/cc-tbp` to the bot.
+This hook is used at the stronger end of adaptive mode in No Item rooms. It sends the
+bot's field, current piece and one visible preview. An unavailable or incompatible
+suggestion falls back to the bundled policy. Every suggestion must match a reachable Tet4
+placement and is played through the same controls. Cold Clear is MPL-2.0 and is installed
+separately.
+
+### How the desktop gets its pieces
+
+In the supplied Tet4 1.3.4 decompilation, `CHGTetApp::DialogRun` (0x4d0c50) seeds the local
+CRT RNG from `_time64`. The two matrix queue paths (0x57be10 and 0x56ea60) call
+`FUN_004e7840`, which selects and removes `rand() % remaining` from the local bag.
+`Room_OrderTypeLetsGameStartOkTetris` (0x4586b0) supplies map data and participants.
+`Room_OrderTypePolyMinoPutTetris` (0x4589a0) describes a placement that has already happened.
+The protocol tables in the archive and the companion DLLs expose no way to supply that
+bag with a seed or a sequence over the network. The web seed function in `HgCom3.dll` is
+for web encoding. The RNG calls in `HgModel3.dll` include lobby facilities such as random
+room names.
+
+The bot uses the same local CRT draw algorithm, initialized from the process start time by
+default. `--seed` reproduces the bot's own random stream for the same draws. The desktop
+also consumes its RNG for other operations, so equal process seed values do not synchronize
+matches. Matching all players' queues requires clients that accept a server sequence and
+agree on when to advance it. The stock desktop can keep using its existing rooms. The
+current relay server does not independently replay and validate clients' game inputs.
 
 ## Related open-source work
 

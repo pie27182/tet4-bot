@@ -22,8 +22,9 @@ def main():
     parser.add_argument("--level", choices=PRESETS, default="normal")
     parser.add_argument("--mode", choices=MODES, default="classic",
                         help="classic search or a learned policy with adaptive pace")
+    parser.add_argument("--engine", metavar="PATH", help="optional Cold Clear TBP executable")
     parser.add_argument("--speed", type=int, choices=range(10, 121), metavar="PPM")
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, help="override the local game seed for a replay")
     parser.add_argument("--register", action="store_true")
     parser.add_argument("--local-plaintext", action="store_true", help="only for a loopback test server")
     args = parser.parse_args()
@@ -38,7 +39,7 @@ def main():
     password = os.environ.get("TET4_BOT_PASSWORD") or getpass.getpass("Tet4 account password: ")
     bot = Bot(args.host, args.channel, args.account, args.nick, args.controller,
               tls=False if args.local_plaintext else True, seed=args.seed,
-              level=args.level, speed=args.speed, mode=args.mode)
+              level=args.level, speed=args.speed, mode=args.mode, engine=args.engine)
     try:
         asyncio.run(bot.run(password, register=args.register))
     except KeyboardInterrupt:
