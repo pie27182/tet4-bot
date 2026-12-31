@@ -286,6 +286,10 @@ class Bag:
         self.random = GameRandom(seed)
         self.available = []
 
+    def reset(self):
+        """Discard the previous matrix's bag without reseeding the CRT."""
+        self.available.clear()
+
     def next(self):
         if not self.available:
             self.available = list(range(TON))
