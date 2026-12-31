@@ -64,7 +64,10 @@ cancels that automatic start and `start` starts later rounds.
 
 The supported format is public No Item, free-for-all, with no map and no password.
 A room switch waits until the server ends the round. The bot answers in the chat that
-received the command.
+received the command. `follow` joins only rooms in that supported format: while the player
+is in the lobby, in an Item room, in a private or full room, or in a round already under
+way, the bot stays where it is until the player's room becomes eligible. The `follow` and
+`status` replies say when the bot is waiting or why it cannot enter.
 
 ## How it plays
 

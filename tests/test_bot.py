@@ -39,6 +39,27 @@ class EngineTest(unittest.TestCase):
             dict(member="Tet4Bot", room=12),
         ))
 
+    def test_follow_explains_waiting_and_ineligible_rooms(self):
+        bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
+        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        self.assertIn("will join when they enter an eligible room", reply)
+        self.assertIn("waiting for a room", bot.act("status", [], "whisper", "owner"))
+
+        bot.rooms = {7: SimpleNamespace(
+            room=7, state=True, options="Y000MNN", private=False,
+            playing=False, limit=6,
+            players=[SimpleNamespace(member="captain")],
+        )}
+        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        self.assertIn("cannot enter room 7", reply)
+        self.assertIn("No Item", reply)
+        self.assertIn("room 7:", bot.act("status", [], "whisper", "owner"))
+
+        bot.rooms[7].options = "N000MNN"
+        reply = bot.act("follow", ["captain"], "whisper", "owner")
+        self.assertIn("will join room 7", reply)
+        self.assertIn("room 7)", bot.act("status", [], "whisper", "owner"))
+
     def test_seed_and_search_are_repeatable(self):
         first, second = Bag(7), Bag(7)
         order = [first.next() for _ in range(14)]
@@ -154,6 +175,23 @@ class BotTest(ServerTest):
         send_json(wire, op="whisper", name="Tet4Bot", text="!bot leave")
         await self.eventually(lambda: bot.room_id is None)
         self.assertFalse(running.done())
+
+    async def test_follow_moves_with_target_between_rooms(self):
+        controller = await self.player("captain")
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: bot.whisper)
+        room = await controller.create_room(options="N000MNN", limit=3)
+        controller.lobby.say("Chatting_HanChatStringToS",
+                             chat=dict(text=dict(message="!bot follow captain")))
+        await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
+        controller.room.say("Room_ExitRoomToS", member="captain")
+        await controller.room.hear("Room_DeleteMemberToC")
+        next_room = await controller.create_room(options="N000MNN", limit=3)
+        self.assertNotEqual(next_room, room)
+        await self.eventually(lambda: bot.room_id == next_room and bot.seat is not None)
+        self.assertEqual(bot.follow, "captain")
 
     async def test_model_can_be_selected_by_whisper_and_plays(self):
         controller = await self.player("captain")

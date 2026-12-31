@@ -186,7 +186,14 @@ class Bot:
             self.follow, self.target, self.try_after = value, None, 0
             self.room_refresh_at = 0
             self.auto_starter = None
-            return f"Following {value} on this channel."
+            room = self.followed_room()
+            if room is None:
+                return f"Following {value} on this channel; I will join when they enter an eligible room."
+            try:
+                self.available(room.room)
+            except Failure as error:
+                return f"Following {value}, but I cannot enter room {room.room} yet: {error}"
+            return f"Following {value} on this channel; I will join room {room.room}."
         if command == "stop" and not args:
             self.follow, self.target = None, None
             self.auto_starter = None
@@ -228,7 +235,19 @@ class Bot:
             return f"Speed: {self.ppm} pieces/min."
         if command == "status" and not args:
             where = f"room {self.room_id}" if self.room_id is not None else "lobby"
-            following = f", following {self.follow}" if self.follow else ""
+            following = ""
+            if self.follow:
+                following = f", following {self.follow}"
+                room = self.followed_room()
+                if room is None:
+                    following += " (waiting for a room)"
+                else:
+                    try:
+                        self.available(room.room)
+                    except Failure as error:
+                        following += f" (room {room.room}: {error})"
+                    else:
+                        following += f" (room {room.room})"
             control = self.controller or ("configured players" if self.controllers else "unclaimed")
             pace = (f"model, adaptive up to {self.ppm}" if self.mode == "model"
                     else f"classic, {self.level}, {self.ppm}")
@@ -273,12 +292,18 @@ class Bot:
         self.lobby.say("Channel_GetRoomListToS", **self.channel_fields)
         self.room_refresh_at = time.monotonic() + 2
 
+    def followed_room(self):
+        if not self.follow:
+            return None
+        return next((room for room in self.rooms.values()
+                     if any(player.member.casefold() == self.follow.casefold()
+                            for player in room.players)), None)
+
     def navigate(self):
         target = self.target
         if self.follow:
-            target = next((room.room for room in self.rooms.values()
-                           if any(player.member.casefold() == self.follow.casefold()
-                                  for player in room.players)), None)
+            room = self.followed_room()
+            target = room.room if room else None
         if target is None or target == self.room_id:
             return
         if target:
