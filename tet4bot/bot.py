@@ -19,8 +19,11 @@ OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 PRESETS = {"easy": 22, "normal": 42, "hard": 65}
 MODES = ("classic", "model")
-HELP = ("Commands: !bot play | join ROOM | follow NICK | stop | leave | create [auto] | start | "
-        "mode classic/model | level easy/normal/hard | speed PPM | status | claim | release")
+USAGE = ("play", "join ROOM", "follow NICK", "stop", "leave", "create [auto]", "start",
+         "mode classic/model", "level easy/normal/hard", "speed PPM", "status", "claim", "release",
+         "help")
+COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
+HELP = "Commands: " + " | ".join(USAGE)
 OPTIONS = "N000MNN"
 
 
@@ -115,9 +118,12 @@ class Bot:
         text = text.split()
         if not text or not who or who == self.nickname:
             return
-        if text[0].lower() not in ("!bot", f"!{self.nickname.lower()}"):
+        first = text[0].lower()
+        if first in ("!bot", f"!{self.nickname.lower()}"):
+            text = text[1:] or ["help"]
+        elif source != "whisper" or first not in COMMANDS:
             return
-        command, *args = text[1:] or ["help"]
+        command, *args = text
         command = command.lower()
         if command == "play" and not args:
             command, args = "create", ["auto"]
@@ -146,7 +152,9 @@ class Bot:
             self.controller = who
             if command != "claim":
                 result = f"{who} now controls this bot. {result}"
-        self.reply(source, who, result or HELP)
+        if result is None:
+            result = HELP if source == "whisper" else f"Prefix commands with !bot. {HELP}"
+        self.reply(source, who, result)
 
     def release_control(self):
         self.controller = None

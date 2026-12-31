@@ -134,13 +134,20 @@ class BotTest(ServerTest):
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
         self.assertEqual(bot.mode, "classic")
+        for text in ("mode model", "!bot status"):
+            controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=text)))
+        line = None
+        while not line or line.member != "Tet4Bot":
+            line = (await controller.lobby.hear("Chatting_HanChatStringToC")).chat
+        self.assertIn("classic", line.text.message)
+        await asyncio.sleep(.55)
         _, wire, _ = await json_request(self.host, False, op="friends", name="captain",
                                          ticket=(await self.ticket("captain")))
         self.addCleanup(wire.close)
-        send_json(wire, op="whisper", name="Tet4Bot", text="!bot mode model")
+        send_json(wire, op="whisper", name="Tet4Bot", text="mode model")
         await self.eventually(lambda: bot.mode == "model")
         await asyncio.sleep(.55)
-        send_json(wire, op="whisper", name="Tet4Bot", text=f"!bot join {room}")
+        send_json(wire, op="whisper", name="Tet4Bot", text=f"join {room}")
         await self.eventually(lambda: bot.room_id == room and bot.seat == 1)
         controller.room.say("Room_OrderTypeLetsGameStartTetris",
                             players=["captain", "Tet4Bot", "", "", "", ""], teams=[0] * 6)

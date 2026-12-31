@@ -25,39 +25,42 @@ whisper service on 10455. One process stays on one channel, selected with `--cha
 
 ## Chat
 
-Send commands in lobby chat, room chat or a whisper to the bot. By default, the first
-player on the same channel to give an accepted control command gets exclusive control.
-`!bot play` claims control, creates the room and starts the first round when you
-join. Alternatively, reserve control with `!bot claim`. Help, status and invalid commands
-leave ownership alone. Use `!bot release` to hand control back. Leaving the channel also
+Type `/w Tet4Bot play` in the lobby or room chat to whisper the command to the bot.
+In a direct message window, type just `play`. For a public command, type `!bot play`
+or address the bot by nickname with `!Tet4Bot play`.
+
+By default, the first player on the same channel to give an accepted control command
+gets exclusive control. `play` claims control, creates the room and starts the first
+round when you join. Use `claim` to reserve control. Help, status and invalid commands
+leave ownership alone. Use `release` to hand control back. Leaving the channel also
 releases control and cancels queued movement and automatic start. The current round
 continues.
 
 Pass `--controller YourNickname` at startup for a fixed list of allowed nicknames.
-Repeat the flag for additional controllers. Use `!Tet4Bot` in place of `!bot` to
-address one bot by nickname.
+Repeat the flag for additional controllers.
 
 | Command | Action |
 | --- | --- |
-| `!bot play` | Create a room and start the first round when you join |
-| `!bot claim` | Take control when no one controls the bot |
-| `!bot release` | Give up control in first-player mode |
-| `!bot join 12` | Move to room 12 as soon as it is available and the current round ends |
-| `!bot follow alice` | Follow Alice into eligible rooms on this channel |
-| `!bot stop` | Stop following or cancel a queued move |
-| `!bot leave` | Return to the lobby after the current round |
-| `!bot create` | Create and enter a public No Item room from the lobby |
-| `!bot create auto` | Create and enter a room, then start the first round when the controller who sent the command joins |
-| `!bot start` | Start a round when the bot is host and at least two players are ready |
-| `!bot mode model` | Switch to the learned placement policy and adaptive pace between rounds |
-| `!bot mode classic` | Switch back to the original search and fixed pace between rounds |
-| `!bot level easy` | Choose the classic search level and set the pace or model pace limit |
-| `!bot speed 40` | Set the intentional hard-drop pace or model pace limit to 10–120 pieces per minute |
-| `!bot status` | Show room, difficulty, pace and follow target |
+| `play` | Create a room and start the first round when you join |
+| `claim` | Take control when no one controls the bot |
+| `release` | Give up control in first-player mode |
+| `join 12` | Move to room 12 as soon as it is available and the current round ends |
+| `follow alice` | Follow Alice into eligible rooms on this channel |
+| `stop` | Stop following or cancel a queued move |
+| `leave` | Return to the lobby after the current round |
+| `create` | Create and enter a public No Item room from the lobby |
+| `create auto` | Create and enter a room, then start the first round when the controller who sent the command joins |
+| `start` | Start a round when the bot is host and at least two players are ready |
+| `mode model` | Switch to the learned placement policy and adaptive pace between rounds |
+| `mode classic` | Switch back to the original search and fixed pace between rounds |
+| `level easy` | Choose the classic search level and set the pace or model pace limit |
+| `speed 40` | Set the intentional hard-drop pace or model pace limit to 10–120 pieces per minute |
+| `status` | Show room, difficulty, pace and follow target |
+| `help` | Show the command list |
 
 The bot replies with the room number after entering. With `create auto`, other players
-can join but only the requesting controller triggers the first round. `!bot stop`
-cancels that automatic start and `!bot start` starts later rounds.
+can join but only the requesting controller triggers the first round. `stop`
+cancels that automatic start and `start` starts later rounds.
 
 The supported format is public No Item, free-for-all, with no map and no password.
 A room switch waits until the server ends the round. The bot answers in the chat that
@@ -73,7 +76,7 @@ caps deliberate hard drops. Pieces can still lock from gravity.
 line clears. Easy and normal evaluate the current piece. Hard considers one visible preview.
 
 **Model** ranks reachable placements with a pretrained Tetris DQN. Start with `--mode model`
-or whisper `/w Tet4Bot !bot mode model` between rounds. The model uses cleared lines, holes,
+or whisper `/w Tet4Bot mode model` between rounds. The model uses cleared lines, holes,
 adjacent height differences and total height after clearing. The included 9,220-byte weights
 run on the CPU in standard Python.
 
