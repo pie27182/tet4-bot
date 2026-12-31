@@ -7,8 +7,9 @@ import ipaddress
 import logging
 import os
 
-from .bot import Bot, MODES, PRESETS
+from .bot import Bot, MODES
 from .protocol import Failure
+from .tbp import find_engine
 
 
 def main():
@@ -19,11 +20,11 @@ def main():
     parser.add_argument("--nick", default="Tet4Bot", help="nickname when setting up a new account")
     parser.add_argument("--controller", action="append", default=[], metavar="NICK",
                         help="restrict chat control to this nickname (repeatable)")
-    parser.add_argument("--level", choices=PRESETS, default="normal")
-    parser.add_argument("--mode", choices=MODES, default="classic",
-                        help="classic search or a learned policy with adaptive pace")
-    parser.add_argument("--engine", metavar="PATH", help="optional Cold Clear TBP executable")
-    parser.add_argument("--speed", type=int, choices=range(10, 121), metavar="PPM")
+    parser.add_argument("--mode", choices=MODES, default="model",
+                        help="model (default: adaptive DQN + Cold Clear) or classic search")
+    parser.add_argument("--engine", metavar="PATH",
+                        help="Cold Clear TBP executable (default: auto-detect cc-tbp)")
+    parser.add_argument("--speed", type=int, choices=range(10, 121), default=120, metavar="PPM")
     parser.add_argument("--seed", type=int, help="override the local game seed for a replay")
     parser.add_argument("--register", action="store_true")
     parser.add_argument("--local-plaintext", action="store_true", help="only for a loopback test server")
@@ -39,7 +40,7 @@ def main():
     password = os.environ.get("TET4_BOT_PASSWORD") or getpass.getpass("Tet4 account password: ")
     bot = Bot(args.host, args.channel, args.account, args.nick, args.controller,
               tls=False if args.local_plaintext else True, seed=args.seed,
-              level=args.level, speed=args.speed, mode=args.mode, engine=args.engine)
+              speed=args.speed, mode=args.mode, engine=find_engine(args.engine))
     try:
         asyncio.run(bot.run(password, register=args.register))
     except KeyboardInterrupt:

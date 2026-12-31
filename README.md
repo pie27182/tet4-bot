@@ -23,6 +23,11 @@ address and started without TLS, use `--host 127.0.0.1 --local-plaintext`. The p
 uses the directory on 15000, the advertised channel/game ports, and the account and
 whisper service on 10455. One process stays on one channel, selected with `--channel`.
 
+The defaults are the strong adaptive model: `--mode model`, `--speed 120`, and a Cold Clear
+TBP engine found automatically from `--engine`, `TET4_BOT_ENGINE`, `cc-tbp` on `PATH`, or a
+sibling `cold-clear/target/release/cc-tbp` checkout. With no engine binary the bundled DQN
+still runs in the same adaptive mode. `--controller` restricts commands to exact nicknames.
+
 ## Chat
 
 Type `/w Tet4Bot play` in the lobby or room chat to whisper the command to the bot.
@@ -30,18 +35,18 @@ In a direct message window, type just `play`. For a public command, type `!bot p
 or address the bot by nickname with `!Tet4Bot play`.
 
 By default, the first player on the same channel to give an accepted control command
-gets exclusive control. `play` claims control, creates the room and starts the first
-round when you join. Use `claim` to reserve control. Help, status and invalid commands
-leave ownership alone. Use `release` to hand control back. Leaving the channel also
-releases control and cancels queued movement and automatic start. The current round
-continues.
+gets exclusive control. `play` claims control and creates the room; the host bot starts
+automatically once two ready players are present and keeps starting rounds after each
+result. Use `claim` to reserve control. Help, status and invalid commands leave ownership
+alone. Use `release` to hand control back. Leaving the channel also releases control and
+cancels queued movement. The current round and automatic room hosting continue.
 
 Pass `--controller YourNickname` at startup for a fixed list of allowed nicknames.
 Repeat the flag for additional controllers.
 
 | Command | Action |
 | --- | --- |
-| `play` | Create a room and start the first round when you join |
+| `play` | Create a room that auto-starts and replays when two players are ready |
 | `claim` | Take control when no one controls the bot |
 | `release` | Give up control in first-player mode |
 | `join 12` | Move to room 12 as soon as it is available and the current round ends |
@@ -49,20 +54,20 @@ Repeat the flag for additional controllers.
 | `stop` | Stop following or cancel a queued move |
 | `leave` | Return to the lobby after the current round |
 | `create` | Create and enter a public No Item room from the lobby |
-| `create auto` | Create and enter a room, then start the first round when the controller who sent the command joins |
-| `create items` | Create a public Item room. Append `auto` to start when the controller joins |
-| `start` | Start a round when the bot is host and at least two players are ready |
+| `create items` | Create a public Item room (No Item keeps Cold Clear enabled) |
+| `start` | Start a round immediately when the bot is host and at least two players are ready |
 | `team 1` | Pick team 1–3, or 0 for free-for-all, while waiting |
-| `mode model` | Switch to the learned placement policy and adaptive pace between rounds |
+| `mode model` | Use the default learned + Cold Clear adaptive policy (switch back between rounds) |
 | `mode classic` | Switch back to the original search and fixed pace between rounds |
-| `level easy` | Choose the classic search level and its default pace |
-| `speed 40` | Set the intentional hard-drop pace or model pace limit to 10–120 pieces per minute |
-| `status` | Show room, difficulty, pace and follow target |
+| `speed 80` | Set the pace limit for model/classic play, 10–120 pieces per minute (default 120) |
+| `status` | Show room, mode, pace and follow target |
 | `help` | Show the command list |
 
-The bot replies with the room number after entering. With `create auto`, other players
-can join but only the requesting controller triggers the first round. `stop`
-cancels that automatic start and `start` starts later rounds.
+The bot replies with the room number after entering. As room host it starts automatically
+as soon as two ready players are present, then starts every next round automatically after
+the result; `start` is only an optional manual trigger. An invitation from an allowed
+controller makes a lobby bot join that room without another command. Players can also just
+join the bot's room and play: no `auto` qualifier or start command is needed.
 
 The bot can join public Item and No Item rooms with up to six players, in free-for-all
 or teams, on No Map. It ignores regular garbage from teammates. Race, Survival,
@@ -81,44 +86,43 @@ The bot has a seeded seven-piece bag and searches legal moves and rotations. Bot
 execute moves through gravity, contact delay, rotation and collision checks. The pace
 caps deliberate hard drops. Pieces can still lock from gravity.
 
-**Classic** is the default. It penalizes holes, stack height and steep edges, and rewards
-line clears. Easy and normal evaluate the current piece. Hard considers one visible preview.
+**Classic** is available with `--mode classic` or the `mode classic` command. It penalizes
+holes, stack height and steep edges, and rewards line clears.
 
-**Model** ranks reachable placements with a pretrained Tetris DQN. Start with `--mode model`
-or whisper `/w Tet4Bot mode model` between rounds. The model uses cleared lines, holes,
-adjacent height differences and total height after clearing. The included 9,220-byte weights
-run on the CPU in standard Python.
+**Model is the default.** With a Cold Clear binary present it sends the board, Hold state,
+current piece and the full ten-piece preview, and uses the returned move including Tet4
+Hold swaps; every move is still verified as a reachable Tet4 path and played through normal
+gravity, kicks and inputs. Without an external engine it ranks reachable placements with the
+bundled pretrained Tetris DQN (cleared lines, holes, adjacent height differences and total
+height after clearing). The weights stay fixed and run on the CPU in standard Python.
 
-Model mode adjusts both pace and placement priorities. It estimates the controlling player's
-strength from placed pieces and outgoing garbage over the last 15 seconds, after at least
-five seconds and two placements. When the controller is out, it uses the strongest estimated
-active opponent. At lower strength it favors simpler moves; at higher strength it favors
-attacks, including reachable T-spins, and searches three candidates one visible piece ahead.
-
-Completed, counted rounds update each opponent's estimate and the bot's target for the next
-round. Losing raises the target, winning lowers it. The bot remembers estimates for up to 128
-nicknames in the running process. This history resets on restart. The weights stay fixed.
-The deliberate hard-drop target ranges from 10 to 120 pieces per minute, or up to the
-limit from `--speed` or the `speed` command.
+Model mode also adapts to opponents. It estimates strength from placed pieces and outgoing
+garbage over the last 15 seconds, after at least five seconds and two placements. When the
+controller is out, it uses the strongest estimated active opponent. At lower strength it
+favors simpler moves; at higher strength it favors attacks, including reachable T-spins and
+one preview lookahead. Completed, counted rounds update each opponent's estimate and target
+for the next round: losing raises the target, winning lowers it. Estimates for up to 128
+nicknames live for the running process and reset on restart. The hard-drop target ranges
+from 10 to 120 pieces per minute, capped by `--speed` or `speed`.
 
 Wire fields and room flow come from the server's message table and the desktop client.
 The client reports its own placements, clears, garbage and measured statistics through
 normal room messages. T-spins use the desktop's kick and corner checks and the corresponding
-collapse and garbage values. The bot plays without Hold or an opening book.
+collapse and garbage values. The bot supports Tet4 Hold and T-spin placements; Cold Clear
+does not ship a fixed Perfect Clear opener book, so it chooses openers by search/adaptation.
 Classic search is deterministic for the same board, bag seed and difficulty.
 In multiplayer, the arrival time of an opponent's attack affects the board and available moves.
 
 ### Optional stronger engine
 
-The bundled DQN runs without another program. To try the separately licensed
-[Cold Clear](https://github.com/MinusKelvin/cold-clear) search engine, build its native
-TBP binary with `cargo build --release -p cc-tbp` in the upstream checkout and pass
-`--mode model --engine /path/to/cc-tbp` to the bot.
-This hook is used at the stronger end of adaptive mode in No Item rooms. It sends the
-bot's field, current piece and one visible preview. An unavailable or incompatible
-suggestion falls back to the bundled policy. Every suggestion must match a reachable Tet4
-placement and is played through the same controls. Cold Clear is MPL-2.0 and is installed
-separately.
+The bundled DQN runs without another program. For the strongest default play, build the
+separately licensed [Cold Clear](https://github.com/MinusKelvin/cold-clear) TBP binary with
+`cargo build --release -p cc-tbp` in the upstream checkout. The bot discovers a sibling
+`cold-clear/target/release/cc-tbp`, `cc-tbp` on `PATH`, or `TET4_BOT_ENGINE` automatically;
+`--engine /path/to/cc-tbp` overrides it. The engine is used in model mode for No Item rooms
+with full Hold and ten-piece preview. An unavailable, slow or incompatible suggestion falls
+back to the bundled policy. Every suggestion must match a reachable Tet4 placement and is
+played through the same controls. Cold Clear is MPL-2.0 and is installed separately.
 
 ### How the desktop gets its pieces
 

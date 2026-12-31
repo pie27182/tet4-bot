@@ -20,14 +20,13 @@ END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
-PRESETS = {"easy": 22, "normal": 42, "hard": 65}
-MODES = ("classic", "model")
-USAGE = ("play", "join ROOM", "follow NICK", "stop", "leave", "create [items] [auto]", "start", "team 0/1/2/3",
-         "mode classic/model", "level easy/normal/hard", "speed PPM", "status", "claim", "release",
-         "help")
+MODES = ("model", "classic")
+USAGE = ("play", "join ROOM", "follow NICK", "stop", "leave", "create [items]", "start",
+         "team 0/1/2/3", "mode model/classic", "speed PPM", "status", "claim", "release", "help")
 COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
 HELP = "Commands: " + " | ".join(USAGE)
 OPTIONS = "N000MNN"
+AUTO_START_DELAY = .75
 ITEM_MESSAGES = ("Room_OrderTypeItemUseTetris", "Room_OrderTypeItemReflectTetris",
                  "Room_OrderTypeSwitchMatrixTetris")
 
@@ -38,17 +37,20 @@ def supported(options):
 
 class Bot:
     def __init__(self, host, channel, account, nick, controllers=(), tls=True, seed=None,
-                 level="normal", speed=None, mode="classic", engine=None):
+                 speed=None, mode="model", engine=None):
         self.host, self.channel, self.account, self.nickname = host, channel, account, nick
         self.controllers = set(controllers)
         self.controller = None
         self.online_members = set()
         self.public_reply_at = 0
         self.tls = tls
-        self.level, self.ppm = level, speed or PRESETS[level]
-        self.model_limit = speed or 120
+        self.ppm = self.model_limit = speed or 120
         self.mode = mode
         self.engine = Engine(engine) if engine else None
+        if self.engine:
+            log.info("Cold Clear engine: %s", engine)
+        elif mode == "model":
+            log.info("No Cold Clear engine; using bundled adaptive DQN.")
         seed = int(time.time()) if seed is None else seed
         self.bag = Bag(seed)
         self.round_bag = self.bag
@@ -62,10 +64,14 @@ class Bot:
         self.game_reader = self.play = None
         self.target = self.follow = self.pending = None
         self.leaving = self.round_active = False
-        self.auto_starter = self.create_reply = None
+        self.create_reply = None
         self.cooldown = {}
         self.room_refresh_at = 0
         self.try_after = 0
+        self.room_change_at = 0
+        self.start_attempt_at = 0
+        self.auto_start = True
+        self.held = None
         self.board = self.falling = None
         self.cleared_lines = self.longest_combo = 0
         self.remote_lines = {}
@@ -181,12 +187,12 @@ class Bot:
 
     def release_control(self):
         self.controller = None
-        self.follow = self.target = self.auto_starter = self.create_reply = None
+        self.follow = self.target = self.create_reply = None
         self.public_reply_at = 0
 
     def act(self, command, args, source, who):
         value = args[0] if len(args) == 1 else ""
-        if command in {"join", "follow", "level", "speed"} and not value:
+        if command in {"join", "follow", "speed"} and not value:
             return None
         if command == "claim" and not args and not self.controllers:
             return f"{who} now controls this bot."
@@ -199,7 +205,6 @@ class Bot:
             number = int(value)
             self.available(number, waiting=True)
             self.follow, self.target, self.try_after = None, number, 0
-            self.auto_starter = None
             when = " after the current round" if self.round_active else ""
             return f"Heading to room {number}{when}."
         if command == "follow":
@@ -216,7 +221,6 @@ class Bot:
             value = online
             self.follow, self.target, self.try_after = value, None, 0
             self.room_refresh_at = 0
-            self.auto_starter = None
             room = self.followed_room()
             if room is None:
                 return f"Following {value} on this channel; I will join when they enter an eligible room."
@@ -227,25 +231,20 @@ class Bot:
             return f"Following {value} on this channel; I will join room {room.room}."
         if command == "stop" and not args:
             self.follow, self.target = None, None
-            self.auto_starter = None
-            return "Following and automatic start cleared."
+            return "Following cleared."
         if command == "leave" and not args:
             self.follow, self.target = None, 0
-            self.auto_starter = None
             return "Returning to the lobby after the current round."
         if command == "create" and args in ([], ["auto"], ["items"], ["items", "auto"]):
             if self.room_id is not None or self.pending:
                 raise Failure("Leave the current room first.")
             self.follow, self.target, self.pending = None, None, "create"
             self.create_reply = source, who
-            self.auto_starter = who if "auto" in args else None
             options = "Y" + OPTIONS[1:] if "items" in args else OPTIONS
             self.lobby.say("Channel_AutoEnterRoomToS", member=self.nickname, room=0xFFFFFFFF,
                            title="Tet4 Bot", options=options, limit=6, k200e="G", **self.channel_fields)
             kind = "Item" if "items" in args else "No Item"
-            if self.auto_starter:
-                return f"Creating a public {kind} room. I'll start when {who} joins."
-            return f"Creating a public {kind} room."
+            return f"Creating a public {kind} room; I'll start when players are ready."
         if command == "start" and not args:
             self.start_round()
             return "Starting the round."
@@ -263,11 +262,6 @@ class Bot:
                 raise Failure("Wait until the round ends to change mode.")
             self.mode = value
             return f"Mode: {self.mode}."
-        if command == "level":
-            if value not in PRESETS:
-                raise Failure("Choose easy, normal or hard.")
-            self.level, self.ppm = value, PRESETS[value]
-            return f"Classic level: {self.level}, {self.ppm} pieces/min."
         if command == "speed":
             if not value.isascii() or not value.isdecimal() or not 10 <= int(value) <= 120:
                 raise Failure("Set a speed from 10 to 120 pieces/min.")
@@ -290,17 +284,20 @@ class Bot:
                         following += f" (room {room.room})"
             control = self.controller or ("configured players" if self.controllers else "unclaimed")
             pace = (f"model, adaptive up to {self.model_limit}" if self.mode == "model"
-                    else f"classic, {self.level}, {self.ppm}")
+                    else f"classic, {self.ppm}")
             return f"Tet4 Bot: {where}, {pace} pieces/min{following}. Controller: {control}."
         return None
+
+    def room_players(self):
+        return [self.members.get(seat, "") if seat not in self.watching else ""
+                for seat in range(6)]
 
     def start_round(self):
         if not self.game or self.room_host != self.nickname or self.seat is None:
             raise Failure("Only the room host can start.")
         if self.round_active or not supported(self.room_options):
             raise Failure("Wait for an Item or No Item round without a map.")
-        players = [self.members.get(seat, "") if seat not in self.watching else ""
-                   for seat in range(6)]
+        players = self.room_players()
         if sum(bool(member) for member in players) < 2:
             raise Failure("The room needs at least two players.")
         teams = {self.teams.get(seat, 0) for seat, name in enumerate(players) if name}
@@ -309,7 +306,30 @@ class Bot:
         self.game.say("Room_OrderTypeLetsGameStartTetris", seat=self.seat,
                       players=players, teams=[self.teams.get(seat, 0) for seat in range(6)],
                       map="노맵", cells=offer_piece_seed(), _5=1)
-        self.auto_starter = None
+
+    def room_changed(self):
+        self.room_change_at = time.monotonic()
+
+    def try_auto_start(self):
+        """As host, start as soon as two ready players are in a supported waiting room."""
+        now = time.monotonic()
+        if (not self.auto_start or not self.game or self.round_active or self.leaving
+                or self.pending or self.room_host != self.nickname or self.seat is None
+                or not supported(self.room_options)):
+            return
+        if now < self.room_change_at + AUTO_START_DELAY or now < self.start_attempt_at:
+            return
+        players = self.room_players()
+        if sum(bool(member) for member in players) < 2:
+            return
+        teams = {self.teams.get(seat, 0) for seat, name in enumerate(players) if name}
+        if teams != {0} and (0 in teams or len(teams) < 2):
+            return
+        self.start_attempt_at = now + 1
+        try:
+            self.start_round()
+        except Failure as error:
+            log.info("Could not start automatically: %s", error)
 
     def available(self, number, waiting=False):
         room = self.rooms.get(number)
@@ -327,8 +347,9 @@ class Bot:
         while True:
             if not self.pending and not self.round_active and time.monotonic() >= self.try_after:
                 self.navigate()
+            self.try_auto_start()
             self.refresh_rooms_if_due()
-            await asyncio.sleep(.35)
+            await asyncio.sleep(.25)
 
     def refresh_rooms_if_due(self):
         if not self.follow or not self.lobby or time.monotonic() < self.room_refresh_at:
@@ -387,6 +408,19 @@ class Bot:
                 self.lobby.say("Channel_DetectGhostToS", value=59 - body.value)
             elif event == "Chatting_HanChatStringToC":
                 self.command("lobby", body.chat.member, body.chat.text.message)
+            elif event == "Channel_InviteGameToMemberToC":
+                inviter = body.member
+                allowed = (inviter in self.controllers if self.controllers
+                           else self.controller in (None, inviter))
+                if (allowed and not self.pending and not self.round_active and not self.follow
+                        and self.room_id is None):
+                    if not self.controllers and self.controller is None:
+                        self.controller = inviter
+                    self.pending = "join"
+                    self.lobby.say("Channel_ResponseInviteGameToS", member=self.nickname,
+                                   inviter=inviter, answer=0)
+                    self.lobby.say("Channel_GameJoinRoomToS", member=self.nickname,
+                                   room=body.room, password=body.password)
             elif event in ("Channel_GameJoinRoomToC", "Channel_CreateRoomToC") and self.pending:
                 self.pending = None
                 create_reply, self.create_reply = self.create_reply, None
@@ -400,7 +434,6 @@ class Bot:
                         self.reply(*create_reply, f"I joined room {self.room_id}.")
                 except (Failure, OSError, TimeoutError) as error:
                     if create_reply:
-                        self.auto_starter = None
                         self.reply(*create_reply, "I could not create or enter the room.")
                     self.try_after = time.monotonic() + 5
                     log.info("Could not enter room: %s", error)
@@ -422,6 +455,7 @@ class Bot:
             wire.close()
             raise
         self.game, self.room_id, self.room_options = wire, reply.room, reply.options
+        self.room_changed()
         self.game_reader = asyncio.create_task(self.read_room(wire, events))
         log.info("Entered room %s", self.room_id)
 
@@ -433,11 +467,7 @@ class Bot:
                     self.room_host = body.host
                     if body.member == self.nickname:
                         self.seat = body.seat
-                    if body.member == self.auto_starter and body.seat not in self.watching:
-                        try:
-                            self.start_round()
-                        except Failure as error:
-                            log.info("Could not start automatically: %s", error)
+                    self.room_changed()
                 elif event == "Room_DeleteMemberToC":
                     if body.member == self.nickname:
                         if not self.leaving:
@@ -447,15 +477,19 @@ class Bot:
                     self.teams.pop(body.seat, None)
                     self.room_host = body.host
                     self.players.discard(body.seat)
+                    self.room_changed()
                 elif event == "Room_GetRoomInfoToC":
                     self.room_options = body.info.options
+                    self.room_changed()
                 elif event == "Room_OrderTypeChangeTeamTetris" and body.team in range(4):
                     self.teams[body.seat] = body.team
+                    self.room_changed()
                 elif (event == "Room_OrderTypeBasicDataTetris" and not self.round_active
                       and body.seat in self.members and body._3 in range(4)):
                     destination = getattr(body, "_5", body.to)
                     if destination == self.seat:
                         self.teams[body.seat] = body._3
+                        self.room_changed()
                 elif (event == "Room_OrderTypeTeamSetAutoTetris" and body.seat == self.seat
                       and body.team in range(4) and not self.round_active):
                     self.change_team(body.team)
@@ -495,15 +529,16 @@ class Bot:
             self.watching.clear()
             self.game = self.game_reader = self.seat = self.room_id = None
             self.leaving = False
-            self.auto_starter = None
 
     def end_round(self):
         self.round_active = False
         self.item_round = False
         self.board = self.falling = None
+        self.held = None
         self.players.clear()
         self.round_teams.clear()
         self.adaptation.samples.clear()
+        self.room_changed()
         if self.play:
             self.play.cancel()
             self.play = None
@@ -534,6 +569,8 @@ class Bot:
         self.bomb_at = time.monotonic() + COUNTDOWN + 1
         self.cleared_lines = self.longest_combo = 0
         self.remote_lines = {}
+        self.held = None
+        self.start_attempt_at = 0
         if self.mode == "model":
             opponents = {seat: body.players[seat] for seat in self.opponents()}
             self.adaptation.begin(opponents, time.monotonic() + COUNTDOWN)
@@ -705,6 +742,9 @@ class Bot:
                     kind, marks = self.advance_piece()
                     continue
                 break
+            falling = self.falling
+            if falling.piece.kind != kind:
+                kind, marks = falling.piece.kind, {}
             placement, board = falling.piece, self.board
             self.falling = None
             if kind == TON:
@@ -779,6 +819,7 @@ class Bot:
 
     def change_team(self, team):
         self.teams[self.seat] = team
+        self.room_changed()
         self.game.say("Room_OrderTypeChangeTeamTetris", seat=self.seat, team=team)
 
     def opponents(self):
@@ -786,12 +827,26 @@ class Bot:
         return {seat for seat in self.players if seat != self.seat
                 and (not own or self.round_teams.get(seat) != own)}
 
+    def hold_piece(self, current):
+        if self.held is None:
+            if not self.preview:
+                return None
+            replacement = self.upcoming
+            self.held = current
+            self.upcoming = self.preview.popleft()
+            self.preview.append(self.round_bag.next())
+            return replacement
+        replacement = self.held
+        self.held = current
+        return replacement
+
     async def place(self, wire, falling, chain, streak):
         last = at = born = time.monotonic()
         model_mode = self.mode == "model"
         pace, power = self.adaptive_target(born) if model_mode else (self.ppm, 0)
         planned, keys = None, ()
-        external = model_mode and self.engine and power >= .55 and self.room_options[0] == "N"
+        external = model_mode and self.engine and self.room_options[0] == "N"
+        held_this_piece = False
         while self.opponents() and not self.overflow and self.falling is falling:
             now = time.monotonic()
             if self.item_round:
@@ -807,16 +862,38 @@ class Bot:
                 elif model_mode:
                     answer = None
                     if external:
-                        external = False
-                        answer = await self.engine.suggest(board, piece, upcoming, falling.turn,
-                                                           streak, chain)
+                        if held_this_piece or upcoming is None:
+                            answer = await self.engine.suggest(
+                                board, piece, upcoming, falling.turn, streak, chain)
+                        else:
+                            queue = [self.upcoming, *self.preview]
+                            advice = await self.engine.advise(
+                                board, piece.kind, queue, self.held, falling.turn, streak, chain)
+                            if board is not self.board or self.falling is not falling:
+                                continue
+                            if advice is not None:
+                                use_hold, target, target_keys = advice
+                                if use_hold:
+                                    replacement = self.hold_piece(piece.kind)
+                                    if replacement is not None and replacement == target.kind:
+                                        falling = Falling(replacement)
+                                        self.falling = falling
+                                        piece = falling.piece
+                                        held_this_piece = True
+                                        last = at = born = time.monotonic()
+                                        upcoming = (self.upcoming if not self.blind
+                                                    and self.upcoming != TON else None)
+                                        answer = (target, target_keys)
+                                else:
+                                    answer = (target, target_keys)
+                        if board is not self.board or self.falling is not falling:
+                            continue
                     if answer is None:
                         answer = await asyncio.to_thread(model.plan, board, piece, power=power,
                                                          upcoming=upcoming, players=len(self.players),
                                                          chain=chain, turn=falling.turn)
                 else:
-                    level = "normal" if upcoming is None and self.level == "hard" else self.level
-                    answer = await asyncio.to_thread(plan, board, piece, upcoming, level)
+                    answer = await asyncio.to_thread(plan, board, piece, upcoming, "normal")
                 if board is not self.board or piece != falling.piece or self.falling is not falling:
                     continue
                 planned = board, piece, upcoming, dark

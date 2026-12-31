@@ -4,7 +4,8 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
 WINDOW = 15
-DEFAULT_PACE = 36
+DEFAULT_PACE = 80
+DEFAULT_ATTACK = 20
 
 
 def bounded(value, low=0.0, high=1.0):
@@ -33,7 +34,7 @@ class Sample:
 @dataclass
 class Opponent:
     pace: float = DEFAULT_PACE
-    attack: float = 0
+    attack: float = DEFAULT_ATTACK
     correction: float = 0
     rounds: int = 0
 
@@ -67,8 +68,9 @@ class Adaptation:
             profile = self.memory.get(sample.name, Opponent())
             estimates.append(profile.estimate(sample.rates(self.start, now, WINDOW)))
         pace, power = max(estimates, key=lambda pair: (pair[1], pair[0]),
-                          default=(DEFAULT_PACE, 0.0))
-        return min(limit, pace), power
+                          default=(DEFAULT_PACE, .45 * bounded((DEFAULT_PACE - 10) / 110)
+                                   + .55 * bounded(DEFAULT_ATTACK / 40)))
+        return min(limit, max(10.0, pace)), power
 
     def finish(self, reports, own_name, now):
         """Only completed matches affect later rounds."""
@@ -83,12 +85,12 @@ class Adaptation:
                 continue
             profile = self.memory.pop(sample.name, Opponent())
             if rate is not None:
-                weight = .4 if profile.rounds else 1.0
+                weight = .5 if profile.rounds else 1.0
                 profile.pace += weight * (rate[0] - profile.pace)
                 profile.attack += weight * (rate[1] - profile.attack)
             rank = ranked[sample.name]
-            change = .12 * ((own_rank > rank) - (own_rank < rank))
-            profile.correction = bounded(profile.correction * .9 + change, -.45, .45)
+            change = .18 * ((own_rank > rank) - (own_rank < rank))
+            profile.correction = bounded(profile.correction * .85 + change, -.5, .5)
             profile.rounds += 1
             self.memory[sample.name] = profile
             if len(self.memory) > 128:
