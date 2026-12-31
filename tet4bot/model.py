@@ -4,6 +4,9 @@ import struct
 from functools import cache
 from pathlib import Path
 
+from .attack import CLEARS, clear_kind, lines_sent
+from .engine import Placement
+
 DIMENSIONS = (4, 32, 32, 32, 1)
 
 
@@ -33,25 +36,41 @@ def score(features):
     return sum(w * v for w, v in zip(weights, hidden)) + bias
 
 
-def plan(board, start):
+def plan(board, start, *, power=1.0, upcoming=None, players=0, chain=False, turn=0):
     scores = {}
 
-    def rank(candidate):
-        piece, keys = candidate
+    def value(board, piece, keys, spin, chain):
         after, lines = board.lock(piece)
-        holes, roughness, total, _ = after.shape_stats()
+        holes, roughness, total, peak = after.shape_stats()
         features = lines, holes, roughness, total
         if features not in scores:
             scores[features] = score(features)
-        return scores[features], -len(keys), piece.y, -piece.x, -piece.rotation
+        # A beginner favors quick, uncomplicated clears. Strong play values attack
+        # and a stable board as well as the pretrained score.
+        simple = 8 * bool(lines) - holes - .3 * roughness - .3 * total - .75 * peak
+        strong = scores[features] - .8 * peak
+        if lines:
+            strong += 5 * lines_sent(CLEARS, clear_kind(lines, spin, chain), players, 0)
+        rating = (1 - power) * (simple - .7 * len(keys)) + power * strong
+        return rating, after, (lines == 4 or bool(spin)) if lines else chain
 
-    return max(board.plans(start), key=rank, default=None)
+    def placements(board, start, chain, turn):
+        for piece, keys, spin in board.scored_paths(start, spins=players >= 2, last_turn=turn):
+            rating, after, again = value(board, piece, keys, spin, chain)
+            tie = (-len(keys), piece.y, -piece.x, -piece.rotation)
+            yield (rating, *tie), piece, keys, after, again
 
+    candidates = sorted(placements(board, start, chain, turn), key=lambda option: option[0],
+                        reverse=True)
+    if not candidates:
+        return None
+    if upcoming is None or power <= .55:
+        return candidates[0][1:3]
 
-def matching_pace(samples, started, now, limit):
-    """Match observed placements per minute, with time to collect a first sample."""
-    if len(samples) < 2 or now - started < 10:
-        return limit
-    window = min(15, now - started)
-    pieces = sum(now - window <= at <= now for at in samples)
-    return min(limit, max(10, round(60 * pieces / window)))
+    def look_ahead(option):
+        rank, _, _, after, again = option
+        future = max((candidate[0][0] for candidate in placements(after, Placement(upcoming),
+                                                                 again, 0)), default=-150)
+        return rank[0] + (power - .55) * future
+
+    return max(candidates[:3], key=look_ahead)[1:3]

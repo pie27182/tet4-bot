@@ -1,10 +1,12 @@
 import asyncio
+import time
 import unittest
 from types import SimpleNamespace
 
 from tests.support import ServerTest
 from tet4bot import model
-from tet4bot.attack import CLEARS, COMBOS, lines_sent
+from tet4bot.adaptive import Adaptation
+from tet4bot.attack import CLEARS, COMBOS, clear_kind, lines_sent
 from tet4bot.bot import Bot, OUT, START
 from tet4bot.engine import Bag, Board, Falling, Placement, plan
 from tet4bot.protocol import Failure, board_recipient, json_request, send_json
@@ -103,11 +105,45 @@ class EngineTest(unittest.TestCase):
         self.assertIn(move, tuple(board.plans(spawn)))
         self.assertEqual(move, model.plan(board, spawn))
 
-    def test_model_pace_uses_a_bounded_window(self):
-        self.assertEqual(model.matching_pace([3, 4], 0, 8, 42), 42)
-        self.assertEqual(model.matching_pace([2, 6, 9, 12, 16, 20], 0, 20, 42), 20)
-        self.assertEqual(model.matching_pace(list(range(21)), 0, 20, 42), 42)
-        self.assertEqual(model.matching_pace([2, 6, 9, 12, 16, 20], 0, 40, 42), 10)
+    def test_strong_policy_executes_a_tet4_spin_double(self):
+        lower = ("0000010000", "1110001111", "1111011111")
+        board = Board(Board().rows[:-3] + tuple(tuple(map(int, row)) for row in lower))
+        falling = Falling(0)
+        piece, keys = model.plan(board, falling.piece, upcoming=2, players=2)
+        for action in keys[:-1]:
+            self.assertFalse(falling.step(board, .033, 0, action))
+        self.assertTrue(falling.step(board, .033, 0, keys[-1]))
+        self.assertEqual(falling.piece, piece)
+        spin = board.spin(piece, falling.turn)
+        _, lines = board.lock(piece)
+        self.assertEqual((spin, lines), (2, 2))
+        self.assertEqual(clear_kind(lines, spin, False), 6)
+        self.assertEqual(lines_sent(CLEARS, clear_kind(lines, spin, True), 2, 0), 5)
+
+    def test_model_learns_by_opponent_and_uses_live_pressure(self):
+        adaptive = Adaptation()
+        adaptive.begin({1: "quiet", 2: "fast"}, start=0)
+        adaptive.samples[1].placed.extend([2, 6, 10, 14, 18])
+        adaptive.samples[2].placed.extend(range(20))
+        pace, power = adaptive.target({2}, now=20, limit=120)
+        adaptive.samples[2].garbage.extend([(7, 4), (13, 5), (19, 4)])
+        self.assertGreater(adaptive.target({2}, now=20, limit=120)[1], power)
+        self.assertGreater(pace, adaptive.target({1}, now=20, limit=120)[0])
+        self.assertEqual(adaptive.target({2}, now=20, limit=42)[0], 42)
+        self.assertEqual(adaptive.target({1}, now=40, limit=120)[0], 10)
+
+        def result(name, rank, void=False):
+            return SimpleNamespace(member=name, rank=rank, left=False, void=void)
+
+        adaptive.finish([result("fast", 1), result("bot", 2), result("quiet", 3)], "bot", 20)
+        self.assertGreater(adaptive.memory["fast"].correction, 0)
+        self.assertLess(adaptive.memory["quiet"].correction, 0)
+        adaptive.begin({0: "quiet", 1: "fast", 2: "new"}, start=100)
+        fresh = adaptive.target({2}, now=100, limit=120)
+        self.assertGreater(adaptive.target({1}, now=100, limit=120)[0], fresh[0])
+        self.assertLess(adaptive.target({0}, now=100, limit=120)[0], fresh[0])
+        adaptive.finish([result("fast", 2), result("bot", 1, void=True)], "bot", 110)
+        self.assertEqual(adaptive.memory["fast"].rounds, 1)
 
     def test_gravity_and_lock_use_time(self):
         board = Board()
@@ -197,7 +233,7 @@ class BotTest(ServerTest):
         await self.eventually(lambda: bot.room_id == next_room and bot.seat is not None)
         self.assertEqual(bot.follow, "captain")
 
-    async def test_model_can_be_selected_by_whisper_and_plays(self):
+    async def test_model_can_be_selected_by_whisper_and_learns_between_rounds(self):
         controller = await self.player("captain")
         room = await controller.create_room(options="N000MNN", limit=2)
         bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False, speed=120)
@@ -220,20 +256,35 @@ class BotTest(ServerTest):
         await asyncio.sleep(.55)
         send_json(wire, op="whisper", name="Tet4Bot", text=f"join {room}")
         await self.eventually(lambda: bot.room_id == room and bot.seat == 1)
-        controller.room.say("Room_OrderTypeLetsGameStartTetris",
-                            players=["captain", "Tet4Bot", "", "", "", ""], teams=[0] * 6)
-        await controller.room.hear(START)
-        await self.eventually(lambda: bot.round_active)
+        async def start():
+            controller.room.say("Room_OrderTypeLetsGameStartTetris",
+                                players=["captain", "Tet4Bot", "", "", "", ""], teams=[0] * 6)
+            await controller.room.hear(START)
+            await self.eventually(lambda: bot.round_active)
+
+        await start()
+        first_pace, power = bot.adaptive_target(time.monotonic())
         board = Board()
         piece = board.landing(Placement(1))
         controller.room.say("Room_OrderTypePolyMinoPutTetris", seat=0, **piece.wire())
-        await self.eventually(lambda: len(bot.remote_placements[0]) == 1)
+        await self.eventually(lambda: len(bot.adaptation.samples[0].placed) == 1)
         async with asyncio.timeout(7):
             while (answer := await controller.room.hear("Room_OrderTypePolyMinoPutTetris")).seat != 1:
                 pass
-        expected, _ = model.plan(board, Placement(Bag(0).next()))
+        bag = Bag(0)
+        expected, _ = model.plan(board, Placement(bag.next()), power=power, upcoming=bag.next(),
+                                 players=2)
         for field, value in expected.wire().items():
             self.assertEqual(getattr(answer, field), value)
+        after, _ = board.lock(piece)
+        second = after.landing(Placement(2))
+        controller.room.say("Room_OrderTypePolyMinoPutTetris", seat=0, **second.wire())
+        await self.eventually(lambda: len(bot.adaptation.samples[0].placed) == 2)
+        await controller.die()
+        await self.eventually(lambda: not bot.round_active)
+        self.assertEqual(bot.adaptation.memory["captain"].rounds, 1)
+        await start()
+        self.assertLess(bot.adaptive_target(time.monotonic())[0], first_pace)
 
     async def test_bot_can_host_with_an_explicit_start(self):
         controller = await self.player("captain")
