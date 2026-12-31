@@ -9,6 +9,17 @@ from tet4server.client.codec import LAYOUTS, MESSAGES, U32, Message, pack
 from tet4server.client.connection import EMPTY_SLOT, Connection, read_frame
 
 TIMEOUT = 8
+SHARED_BAG = "tet4-bag-v1"
+
+
+def offer_piece_seed():
+    return list(b"T4Q?" + secrets.token_bytes(4))
+
+
+def confirmed_piece_seed(cells):
+    if len(cells) != 8 or bytes(cells[:4]) != b"T4Q!":
+        return None
+    return int.from_bytes(bytes(cells[4:]), "little")
 
 
 class Failure(Exception):

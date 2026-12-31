@@ -12,7 +12,8 @@ from tet4bot.adaptive import Adaptation
 from tet4bot.attack import CLEARS, COMBOS, clear_kind, lines_sent
 from tet4bot.bot import Bot, OUT, START
 from tet4bot.engine import Bag, Board, Falling, GameRandom, Placement, plan
-from tet4bot.protocol import Failure, board_recipient, json_request, send_json
+from tet4bot.protocol import (SHARED_BAG, Failure, board_recipient, confirmed_piece_seed,
+                             json_request, send_json)
 from tet4bot.tbp import Engine, reachable
 
 
@@ -20,6 +21,20 @@ class EngineTest(unittest.TestCase):
     def test_desktop_game_rng(self):
         rng = GameRandom(1)
         self.assertEqual([rng.below(32768) for _ in range(5)], [41, 18467, 6334, 26500, 19169])
+
+    def test_seeded_bag_matches_the_desktop_runtime_trace(self):
+        bag = Bag(0)
+        pieces = []
+        for i in range(28):
+            if i in (11, 16):
+                bag.random.next()
+            pieces.append(str(bag.next()))
+        self.assertEqual("".join(pieces), "3451620153264036201546142530")
+        self.assertIsNone(confirmed_piece_seed(b"T4Q?\0\0\0\0"))
+        confirmed = confirmed_piece_seed(b"T4Q!\0\0\0\0")
+        self.assertEqual(confirmed, 0)
+        shared = Bag(confirmed)
+        self.assertEqual("".join(str(shared.next()) for _ in range(10)), "3451620153")
 
     def test_marked_cells_rotate_and_can_be_collected(self):
         falling = Placement(0, rotation=1, x=3, y=12)
@@ -366,8 +381,9 @@ for line in sys.stdin:
         await start()
         self.assertLess(bot.adaptive_target(time.monotonic())[0], first_pace)
 
-    async def test_bot_can_host_with_an_explicit_start(self):
+    async def test_bot_can_host_a_round_with_a_confirmed_shared_bag(self):
         controller = await self.player("captain")
+        controller.room_capability = SHARED_BAG
         bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
@@ -381,6 +397,11 @@ for line in sys.stdin:
         reply = await controller.room.hear(START)
         self.assertEqual(reply.players[:2], ["Tet4Bot", "captain"])
         self.assertEqual(reply.map, "노맵")
+        seed = confirmed_piece_seed(reply.cells)
+        self.assertIsNotNone(seed)
+        await self.eventually(lambda: len(bot.preview) == 9)
+        expected = Bag(seed)
+        self.assertEqual([bot.upcoming, *bot.preview], [expected.next() for _ in range(10)])
 
     async def test_auto_starts_once_when_the_requesting_controller_joins(self):
         controller = await self.player("captain")

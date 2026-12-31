@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 
 from . import items, model
 from .adaptive import Adaptation
 from .attack import CLEARS, CLEAR_LINES, COMBOS, NOTHING, clear_kind, lines_sent
-from .engine import HIDDEN, TON, Bag, Board, Falling, Placement, plan
-from .protocol import Failure, Wire, board_recipient, check, directory, json_request, send_json
+from .engine import HIDDEN, LOOKAHEAD, TON, Bag, Board, Falling, Placement, plan
+from .protocol import (SHARED_BAG, Failure, Wire, board_recipient, check, confirmed_piece_seed,
+                       directory, json_request, offer_piece_seed, send_json)
 from .tbp import Engine
 
 log = logging.getLogger("tet4bot")
@@ -49,6 +51,7 @@ class Bot:
         self.engine = Engine(engine) if engine else None
         seed = int(time.time()) if seed is None else seed
         self.bag = Bag(seed)
+        self.round_bag = self.bag
         self.random = self.bag.random
         self.rooms, self.members, self.players, self.watching = {}, {}, set(), set()
         self.teams = {}
@@ -73,6 +76,7 @@ class Bot:
         self.effects = {}
         self.reflecting = []
         self.upcoming = None
+        self.preview = deque()
         self.marks = {}
         self.blind = 0
         self.bomb_at = 0
@@ -304,7 +308,7 @@ class Bot:
             raise Failure("Assign everyone to at least two teams, or select free-for-all.")
         self.game.say("Room_OrderTypeLetsGameStartTetris", seat=self.seat,
                       players=players, teams=[self.teams.get(seat, 0) for seat in range(6)],
-                      map="노맵", _5=1)
+                      map="노맵", cells=offer_piece_seed(), _5=1)
         self.auto_starter = None
 
     def available(self, number, waiting=False):
@@ -413,7 +417,7 @@ class Bot:
         events = wire.events()
         try:
             check(await wire.ask(events, "Room_EnterRoomToC", "Room_EnterRoomToS",
-                                 room=reply.room, member=self.nickname, role="v4e"))
+                                 room=reply.room, member=self.nickname, role="v4e", k52e=SHARED_BAG))
         except BaseException:
             wire.close()
             raise
@@ -516,6 +520,8 @@ class Bot:
             return
         self.board = Board()
         self.round_teams = dict(enumerate(body.teams))
+        shared = confirmed_piece_seed(body.cells)
+        self.round_bag = self.bag if shared is None else Bag(shared)
         self.item_round = self.room_options[0] == "Y"
         self.inventory.clear()
         self.effects.clear()
@@ -678,8 +684,9 @@ class Bot:
                      _2=self.random.below(10), _3=kind)
 
     async def play_round(self, wire, seat):
+        self.preview = deque(self.round_bag.next() for _ in range(LOOKAHEAD))
+        self.upcoming = self.preview.popleft()
         await asyncio.sleep(COUNTDOWN)
-        self.upcoming = self.bag.next()
         kind, marks = self.advance_piece()
         tetrises = tspins = streak = sent = 0
         back_to_back = False
@@ -745,7 +752,8 @@ class Bot:
 
     def advance_piece(self):
         kind, marks = self.upcoming, self.marks
-        self.upcoming = self.bag.next()
+        self.preview.append(self.round_bag.next())
+        self.upcoming = self.preview.popleft()
         self.marks = {}
         return kind, marks
 
