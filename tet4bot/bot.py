@@ -183,6 +183,15 @@ class Bot:
         if command == "follow":
             if value.casefold() == self.nickname.casefold():
                 raise Failure("Choose another player to follow.")
+            online = next((member for member in self.online_members
+                           if member.casefold() == value.casefold()), None)
+            if online is None:
+                folded = value.casefold()
+                similar = sorted(member for member in self.online_members
+                                 if folded in member.casefold() or member.casefold() in folded)
+                hint = f" Did you mean {', '.join(similar[:3])}?" if similar else ""
+                raise Failure(f"No player named {value} is online on this channel.{hint}")
+            value = online
             self.follow, self.target, self.try_after = value, None, 0
             self.room_refresh_at = 0
             self.auto_starter = None

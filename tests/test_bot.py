@@ -7,7 +7,7 @@ from tet4bot import model
 from tet4bot.attack import CLEARS, COMBOS, lines_sent
 from tet4bot.bot import Bot, OUT, START
 from tet4bot.engine import Bag, Board, Falling, Placement, plan
-from tet4bot.protocol import board_recipient, json_request, send_json
+from tet4bot.protocol import Failure, board_recipient, json_request, send_json
 
 
 class EngineTest(unittest.TestCase):
@@ -41,6 +41,10 @@ class EngineTest(unittest.TestCase):
 
     def test_follow_explains_waiting_and_ineligible_rooms(self):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
+        bot.online_members = {"captain", "John1"}
+        with self.assertRaises(Failure) as raised:
+            bot.act("follow", ["john"], "whisper", "owner")
+        self.assertIn("Did you mean John1?", str(raised.exception))
         reply = bot.act("follow", ["captain"], "whisper", "owner")
         self.assertIn("will join when they enter an eligible room", reply)
         self.assertIn("waiting for a room", bot.act("status", [], "whisper", "owner"))

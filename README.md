@@ -45,7 +45,7 @@ Repeat the flag for additional controllers.
 | `claim` | Take control when no one controls the bot |
 | `release` | Give up control in first-player mode |
 | `join 12` | Move to room 12 as soon as it is available and the current round ends |
-| `follow alice` | Follow Alice into eligible rooms on this channel |
+| `follow Alice` | Follow the online player Alice (exact nickname) into eligible rooms on this channel |
 | `stop` | Stop following or cancel a queued move |
 | `leave` | Return to the lobby after the current round |
 | `create` | Create and enter a public No Item room from the lobby |
