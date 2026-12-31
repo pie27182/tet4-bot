@@ -132,12 +132,16 @@ bag with a seed or a sequence over the network. The web seed function in `HgCom3
 for web encoding. The RNG calls in `HgModel3.dll` include lobby facilities such as random
 room names.
 
-The bot uses the same local CRT draw algorithm, initialized from the process start time by
-default. `--seed` reproduces the bot's own random stream for the same draws. The desktop
-also consumes its RNG for other operations, so equal process seed values do not synchronize
-matches. Matching all players' queues requires clients that accept a server sequence and
-agree on when to advance it. The stock desktop can keep using its existing rooms. The
-current relay server does not independently replay and validate clients' game inputs.
+The bot uses the same local CRT draw algorithm and ten-piece prefill. The process start time
+seeds it by default. `--seed` reproduces its own random stream under the same draw history.
+The desktop consumes its RNG for other operations, so equal process seeds alone cannot
+synchronize matches.
+
+On a server with [shared piece seeds](https://github.com/pie27182/tet4-server/blob/main/docs/PROTOCOL.md#shared-piece-seed-for-capable-clients),
+mapless Item and No Item rounds share the base queue when every participant supports it.
+The host sends the proposal and only the server's confirmed seed starts the shared bag.
+The bot keeps gameplay effects on its local RNG. A legacy desktop participant keeps the
+round on the original local randomizer.
 
 ## Related open-source work
 

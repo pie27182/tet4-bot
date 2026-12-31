@@ -6,6 +6,7 @@ from dataclasses import dataclass
 WIDTH, HEIGHT, HIDDEN = 10, 20, 20
 EMPTY = (0,) * WIDTH
 TON = 7
+LOOKAHEAD = 10                        # ten queued pieces at CTetMatrix +0x54..+0x78
 # Tet4 piece IDs, colors and four-by-four wire boxes.
 SHAPES = ("0100/1110", "0110/0110", "0000/1111", "0010/1110",
           "1000/1110", "1100/0110", "0110/1100", "1111/1111")
@@ -272,9 +273,12 @@ class GameRandom:
     def __init__(self, seed):
         self.state = seed & 0xFFFFFFFF
 
-    def below(self, limit):
+    def next(self):
         self.state = (214013 * self.state + 2531011) & 0xFFFFFFFF
-        return ((self.state >> 16) & 0x7FFF) % limit
+        return (self.state >> 16) & 0x7FFF
+
+    def below(self, limit):
+        return self.next() % limit
 
 
 class Bag:
