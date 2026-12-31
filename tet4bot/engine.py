@@ -59,10 +59,11 @@ class Board:
     def __init__(self, rows=None):
         self.rows = tuple(rows) if rows is not None else (EMPTY,) * (HEIGHT + HIDDEN)
 
+    def free(self, x, y):
+        return 0 <= x < WIDTH and -HIDDEN <= y < HEIGHT and not self.rows[y + HIDDEN][x]
+
     def fits(self, piece):
-        return all(0 <= piece.x + x < WIDTH and -HIDDEN <= piece.y + y < HEIGHT
-                   and not self.rows[piece.y + y + HIDDEN][piece.x + x]
-                   for x, y in piece.cells)
+        return all(self.free(piece.x + x, piece.y + y) for x, y in piece.cells)
 
     def lock(self, piece):
         field = [list(row) for row in self.rows]
@@ -84,15 +85,26 @@ class Board:
             dx, dy = {"left": (-1, 0), "right": (1, 0), "down": (0, 1)}[action]
             moved = Placement(kind, rotation, x + dx, y + dy)
             return moved if self.fits(moved) else None
+        return self.rotate(piece, action)[0]
+
+    def rotate(self, piece, action):
+        kind, rotation, x, y = piece.kind, piece.rotation, piece.x, piece.y
         if kind == 1:
-            return None
+            return None, 0
         turn = (rotation + (1 if action == "cw" else -1)) % 4
         centers = LONG if kind == 2 else COMMON
-        for (u, v), (nu, nv) in zip(centers[rotation], centers[turn]):
+        for kick, ((u, v), (nu, nv)) in enumerate(zip(centers[rotation], centers[turn]), 1):
             moved = Placement(kind, turn, x + u - nu, y + v - nv)
             if self.fits(moved):
-                return moved
-        return None
+                return moved, kick
+        return None, 0
+
+    def spin(self, piece, kick):
+        if piece.kind != 0 or not kick:
+            return 0
+        corners = sum(not self.free(piece.x + x, piece.y + y)
+                      for x, y in ((0, 0), (2, 0), (0, 2), (2, 2)))
+        return (1 if kick in (2, 3) and piece.rotation != 2 else 2) if corners >= 3 else 0
 
     def landing(self, piece):
         while below := self.control(piece, "down"):
@@ -100,8 +112,13 @@ class Board:
         return piece
 
     def plans(self, start):
+        for piece, keys, _ in self.scored_paths(start):
+            yield piece, keys
+
+    def scored_paths(self, start, spins=False, last_turn=0):
         if not self.fits(start):
             return
+        spins = spins and start.kind == 0
         queue, seen, stops = deque([(start, ())]), {start}, {}
         drops = {}
         while queue:
@@ -115,13 +132,22 @@ class Board:
                 landing = below
             landing = drops.get(landing, landing)
             drops.update(dict.fromkeys(path, landing))
-            stops.setdefault(landing, keys + ("drop",))
+            stops.setdefault((landing, 0), keys + ("drop",))
+            if spins and piece == start and landing == start and (spin := self.spin(start, last_turn)):
+                stops.setdefault((start, spin), keys + ("drop",))
             for action in ("left", "right", "cw", "ccw", "down"):
-                moved = self.control(piece, action)
+                kick = 0
+                if spins and action in ("cw", "ccw"):
+                    moved, kick = self.rotate(piece, action)
+                else:
+                    moved = self.control(piece, action)
+                if kick and (spin := self.spin(moved, kick)) and self.control(moved, "down") is None:
+                    stops.setdefault((moved, spin), keys + (action, "drop"))
                 if moved is not None and moved not in seen:
                     seen.add(moved)
                     queue.append((moved, keys + (action,)))
-        yield from stops.items()
+        for (piece, spin), keys in stops.items():
+            yield piece, keys, spin
 
     def shape_stats(self):
         heights, holes = [], 0
@@ -170,20 +196,29 @@ class Falling:
         self.age = self.fall = self.lock = self.resets = 0
         self.lowest = 0
         self.grounded = self.active = False
+        self.turn = 0
 
     def step(self, board, seconds, level, action=None):
         piece = self.piece
         self.age += seconds
         if action == "drop":
             self.piece = board.landing(piece)
+            if piece != self.piece:
+                self.turn = 0
             return True
         if action and action != "down":
-            moved = board.control(piece, action)
+            if action in ("cw", "ccw"):
+                moved, kick = board.rotate(piece, action)
+            else:
+                moved, kick = board.control(piece, action), 0
             if moved:
                 piece = self.piece = moved
+                self.turn = kick
                 if self.grounded and self.resets < 15:
                     self.resets += 1
                     self.lock = 0
+            elif action == "ccw":
+                self.turn = 5
         if not self.active:
             if action == "down":
                 self.active = True
@@ -205,6 +240,7 @@ class Falling:
         interval = int((.8 - .007 * level) ** level * 1000) / 1000
         if self.fall >= interval or action == "down":
             self.piece, self.fall = down, 0
+            self.turn = 0
         return False
 
     def lift(self, board):

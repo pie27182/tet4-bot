@@ -53,7 +53,7 @@ Repeat the flag for additional controllers.
 | `start` | Start a round when the bot is host and at least two players are ready |
 | `mode model` | Switch to the learned placement policy and adaptive pace between rounds |
 | `mode classic` | Switch back to the original search and fixed pace between rounds |
-| `level easy` | Choose the classic search level and set the pace or model pace limit |
+| `level easy` | Choose the classic search level and its default pace |
 | `speed 40` | Set the intentional hard-drop pace or model pace limit to 10–120 pieces per minute |
 | `status` | Show room, difficulty, pace and follow target |
 | `help` | Show the command list |
@@ -83,16 +83,23 @@ or whisper `/w Tet4Bot mode model` between rounds. The model uses cleared lines,
 adjacent height differences and total height after clearing. The included 9,220-byte weights
 run on the CPU in standard Python.
 
-After ten seconds and at least two observed placements, model mode adjusts its hard-drop
-pace to the controlling player's recent placements. If the controller is sitting out, it
-matches the fastest observed opponent instead. It uses up to 15 seconds of regular room
-messages and respects the limit set by `--speed` or the level preset. The weights stay fixed,
-and observations are discarded at the end of the round.
+Model mode adjusts both pace and placement priorities. It estimates the controlling player's
+strength from placed pieces and outgoing garbage over the last 15 seconds, after at least
+five seconds and two placements. When the controller is out, it uses the strongest estimated
+active opponent. At lower strength it favors simpler moves; at higher strength it favors
+attacks, including reachable T-spins, and searches three candidates one visible piece ahead.
+
+Completed, counted rounds update each opponent's estimate and the bot's target for the next
+round. Losing raises the target, winning lowers it. The bot remembers estimates for up to 128
+nicknames in the running process. This history resets on restart. The weights stay fixed.
+The deliberate hard-drop target ranges from 10 to 120 pieces per minute, or up to the
+limit from `--speed` or the `speed` command.
 
 Wire fields and room flow come from the server's message table and the desktop client.
 The client reports its own placements, clears, garbage and measured statistics through
-normal room messages. This version plays without Hold or dedicated T-spin scoring.
-Its integer search is deterministic for the same board, bag seed and difficulty.
+normal room messages. T-spins use the desktop's kick and corner checks and the corresponding
+collapse and garbage values. The bot plays without Hold or an opening book.
+Classic search is deterministic for the same board, bag seed and difficulty.
 In multiplayer, the arrival time of an opponent's attack affects the board and available moves.
 
 ## Related open-source work
