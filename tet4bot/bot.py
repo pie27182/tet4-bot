@@ -62,6 +62,7 @@ class Bot:
         self.game_reader = self.play = None
         self.target = self.follow = self.pending = None
         self.leaving = self.round_active = False
+        self.leave_retry_at = 0
         self.create_reply = None
         self.cooldown = {}
         self.room_refresh_at = 0
@@ -225,7 +226,17 @@ class Bot:
                 return f"Following {value}, but I cannot enter room {room.room} yet: {error}"
             return f"Following {value} on this channel; I will join room {room.room}."
         if command == "leave" and not args:
-            self.follow, self.target = None, 0
+            self.follow = None
+            if self.game is None:
+                self.target = None
+                return "Following cleared."
+            if not self.round_active:
+                self.target = 0
+                self.leaving = True
+                self.leave_retry_at = time.monotonic() + 1
+                self.game.say("Room_ExitRoomToS", member=self.nickname)
+                return "Leaving for the lobby."
+            self.target = 0
             return "Following cleared; returning to the lobby after the current round."
         if command == "create" and args in ([], ["items"]):
             if self.room_id is not None or self.pending:
@@ -358,8 +369,9 @@ class Bot:
             except Failure:
                 return
         if self.game:
-            if not self.leaving:
+            if not self.leaving or time.monotonic() >= self.leave_retry_at:
                 self.leaving = True
+                self.leave_retry_at = time.monotonic() + 1
                 self.game.say("Room_ExitRoomToS", member=self.nickname)
         elif target:
             self.pending = "join"
@@ -509,6 +521,7 @@ class Bot:
             self.watching.clear()
             self.game = self.game_reader = self.seat = self.room_id = None
             self.leaving = False
+            self.leave_retry_at = 0
 
     def end_round(self):
         self.round_active = False
@@ -765,7 +778,9 @@ class Bot:
                 self.use_item(wire)
             kind, marks = self.advance_piece()
         elapsed = max(time.monotonic() - start, .001)
-        wire.say(OUT, seat=seat, out=1, lines=self.cleared_lines, tetrises=tetrises, tspins=tspins,
+        # The last one left reports out=0 (the desktop judge), not a top-out.
+        out = 1 if self.overflow else 0
+        wire.say(OUT, seat=seat, out=out, lines=self.cleared_lines, tetrises=tetrises, tspins=tspins,
                  max_combo=self.longest_combo, time=int(elapsed * 1000),
                  speed=self.cleared_lines * 60 / elapsed, attack_lines=sent,
                  attack_speed=sent * 60 / elapsed)

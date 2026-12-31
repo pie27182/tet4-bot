@@ -111,6 +111,37 @@ class EngineTest(unittest.TestCase):
         self.assertIn("will join room 7", reply)
         self.assertIn("room 7)", bot.act("status", [], "whisper", "owner"))
 
+    def test_leave_waits_only_for_an_active_round(self):
+        class Lobby:
+            def __init__(self):
+                self.sent = []
+
+            def say(self, name, **fields):
+                self.sent.append((name, fields))
+
+        class Game:
+            def __init__(self):
+                self.sent = []
+
+            def say(self, name, **fields):
+                self.sent.append((name, fields))
+
+        bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
+        bot.lobby, bot.game = Lobby(), Game()
+        bot.follow = "captain"
+        bot.round_active = False
+        assert bot.act("leave", [], "whisper", "owner") == "Leaving for the lobby."
+        assert bot.target == 0 and bot.leaving
+        assert bot.game.sent == [("Room_ExitRoomToS", {"member": "Tet4Bot"})]
+        bot.leaving = False
+        bot.game.sent.clear()
+        bot.follow = "captain"
+        bot.round_active = True
+        reply = bot.act("leave", [], "whisper", "owner")
+        assert "after the current round" in reply
+        assert bot.target == 0 and not bot.leaving
+        assert bot.game.sent == []
+
     def test_defaults_are_strong_adaptive_model_and_auto_start(self):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
         self.assertEqual((bot.ppm, bot.auto_start), (120, True))
