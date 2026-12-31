@@ -1,18 +1,45 @@
 import asyncio
+import sys
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from tests.support import ServerTest
-from tet4bot import model
+from tet4bot import items, model
 from tet4bot.adaptive import Adaptation
 from tet4bot.attack import CLEARS, COMBOS, clear_kind, lines_sent
 from tet4bot.bot import Bot, OUT, START
-from tet4bot.engine import Bag, Board, Falling, Placement, plan
+from tet4bot.engine import Bag, Board, Falling, GameRandom, Placement, plan
 from tet4bot.protocol import Failure, board_recipient, json_request, send_json
+from tet4bot.tbp import Engine, reachable
 
 
 class EngineTest(unittest.TestCase):
+    def test_desktop_game_rng(self):
+        rng = GameRandom(1)
+        self.assertEqual([rng.below(32768) for _ in range(5)], [41, 18467, 6334, 26500, 19169])
+
+    def test_marked_cells_rotate_and_can_be_collected(self):
+        falling = Placement(0, rotation=1, x=3, y=12)
+        cells = falling.wire({(1, 0): 0x13})["_2"]
+        self.assertEqual(cells[6], 0x13)
+        board = Board().with_piece(falling, {(1, 0): 0x13})
+        self.assertEqual(board.rows[33][5], 0x13)
+        self.assertEqual(items.effect(board, 5).rows[33][5], 0x0B)
+        self.assertEqual(items.effect(board, 17).rows, Board().rows)
+
+    def test_external_suggestions_cannot_bypass_tet4_controls(self):
+        board = Board()
+        spawn = Placement(0)
+        move = {"location": {"type": "T", "orientation": "north", "x": 1, "y": 0},
+                "spin": "none"}
+        piece, keys = reachable(board, spawn, 0, [move])
+        self.assertIn((piece, keys), tuple(board.plans(spawn)))
+        move["location"]["x"] = -1
+        self.assertIsNone(reachable(board, spawn, 0, [move]))
+
     def test_follow_refreshes_room_list_and_navigates_to_target(self):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
         bot.follow = "captain"
@@ -52,7 +79,7 @@ class EngineTest(unittest.TestCase):
         self.assertIn("waiting for a room", bot.act("status", [], "whisper", "owner"))
 
         bot.rooms = {7: SimpleNamespace(
-            room=7, state=True, options="Y000MNN", private=False,
+            room=7, state=True, options="R000MNN", private=False,
             playing=False, limit=6,
             players=[SimpleNamespace(member="captain")],
         )}
@@ -170,6 +197,35 @@ class BotTest(ServerTest):
             while not predicate():
                 await asyncio.sleep(.035)
 
+    async def test_external_engine_over_tbp_stdio(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "engine"
+            path.write_text(f"#!{sys.executable}\n" + """
+import json
+import sys
+
+def send(**message):
+    print(json.dumps(message), flush=True)
+
+send(type="info", name="fixture")
+for line in sys.stdin:
+    event = json.loads(line)
+    if event["type"] == "rules":
+        send(type="ready")
+    elif event["type"] == "start":
+        assert event["queue"] == ["T", "O"] and len(event["board"]) == 40
+    elif event["type"] == "suggest":
+        send(type="suggestion", moves=[{"location": {"type": "T", "orientation": "north",
+                                                    "x": 1, "y": 0}, "spin": "none"}])
+""")
+            path.chmod(0o700)
+            engine = Engine(str(path))
+            self.addAsyncCleanup(engine.close)
+            board = Board()
+            spawn = Placement(0)
+            answer = await engine.suggest(board, spawn, 1, 0, 0, False)
+            self.assertIn(answer, tuple(board.plans(spawn)))
+
     async def test_real_server_chat_follow_and_game(self):
         controller = await self.player("captain")
         stranger = await self.player("stranger")
@@ -216,6 +272,30 @@ class BotTest(ServerTest):
         await self.eventually(lambda: bot.room_id is None)
         self.assertFalse(running.done())
 
+    async def test_team_item_round_filters_friendly_garbage_and_applies_enemy_item(self):
+        captain, sidekick = await self.in_room("captain", "sidekick")
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: 1 in bot.rooms and bot.whisper)
+        captain.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot join 1")))
+        await self.eventually(lambda: bot.seat == 2)
+        captain.room.say("Room_OrderTypeTeamSetAutoTetris", seat=2, team=1)
+        team = await captain.room.hear("Room_OrderTypeChangeTeamTetris")
+        self.assertEqual((team.seat, team.team), (2, 1))
+        captain.room.say("Room_OrderTypeLetsGameStartTetris",
+                         players=["captain", "sidekick", "Tet4Bot", "", "", ""],
+                         teams=[2, 1, 1, 0, 0, 0])
+        await self.eventually(lambda: bot.round_active and bot.item_round)
+        sidekick.room.say("Room_OrderTypeGarbageSendTetris", seat=1, _1=3, _2=4, _3=2)
+        await captain.room.hear("Room_OrderTypeGarbageSendTetris")
+        captain.room.say("Room_OrderTypeItemUseTetris", seat=0, _1=2, _2=0, _4=1)
+        applied = await captain.room.hear("Room_OrderTypeItemApplyTetris")
+        risen = await captain.room.hear("Room_OrderTypeLineUpTetris")
+        self.assertEqual((applied.seat, applied._1, risen._2, risen._4), (2, 0, 2, 2))
+        self.assertEqual(sum(map(any, bot.board.rows)), 2)
+
+
     async def test_follow_moves_with_target_between_rooms(self):
         controller = await self.player("captain")
         bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
@@ -236,7 +316,7 @@ class BotTest(ServerTest):
     async def test_model_can_be_selected_by_whisper_and_learns_between_rounds(self):
         controller = await self.player("captain")
         room = await controller.create_room(options="N000MNN", limit=2)
-        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False, speed=120)
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False, speed=120, seed=0)
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
