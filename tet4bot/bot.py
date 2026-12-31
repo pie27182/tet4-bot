@@ -53,6 +53,7 @@ class Bot:
         self.leaving = self.round_active = False
         self.auto_starter = self.create_reply = None
         self.cooldown = {}
+        self.room_refresh_at = 0
         self.try_after = 0
         self.board = self.falling = None
         self.cleared_lines = self.longest_combo = 0
@@ -183,6 +184,7 @@ class Bot:
             if value.casefold() == self.nickname.casefold():
                 raise Failure("Choose another player to follow.")
             self.follow, self.target, self.try_after = value, None, 0
+            self.room_refresh_at = 0
             self.auto_starter = None
             return f"Following {value} on this channel."
         if command == "stop" and not args:
@@ -262,7 +264,14 @@ class Bot:
         while True:
             if not self.pending and not self.round_active and time.monotonic() >= self.try_after:
                 self.navigate()
+            self.refresh_rooms_if_due()
             await asyncio.sleep(.35)
+
+    def refresh_rooms_if_due(self):
+        if not self.follow or not self.lobby or time.monotonic() < self.room_refresh_at:
+            return
+        self.lobby.say("Channel_GetRoomListToS", **self.channel_fields)
+        self.room_refresh_at = time.monotonic() + 2
 
     def navigate(self):
         target = self.target
