@@ -1,0 +1,139 @@
+import asyncio
+import unittest
+
+from tests.support import ServerTest
+from tet4bot.attack import CLEARS, COMBOS, lines_sent
+from tet4bot.bot import Bot, OUT, START
+from tet4bot.engine import Bag, Board, Falling, Placement, plan
+from tet4bot.protocol import board_recipient, json_request, send_json
+
+
+class EngineTest(unittest.TestCase):
+    def test_seed_and_search_are_repeatable(self):
+        first, second = Bag(7), Bag(7)
+        order = [first.next() for _ in range(14)]
+        self.assertEqual(order, [second.next() for _ in range(14)])
+        self.assertEqual(set(order[:7]), set(range(7)))
+        self.assertEqual(set(order[7:]), set(range(7)))
+        for level in ("easy", "normal", "hard"):
+            board = Board()
+            spawn = Placement(order[0])
+            piece, keys = plan(board, spawn, order[1], level)
+            self.assertEqual((piece, keys), plan(board, spawn, order[1], level))
+            live = Falling(order[0])
+            for action in keys[:-1]:
+                self.assertFalse(live.step(board, .033, 0, action))
+            self.assertEqual("drop", keys[-1])
+            self.assertTrue(live.step(board, .033, 0, keys[-1]))
+            self.assertEqual(live.piece, piece)
+            self.assertTrue(board.fits(piece))
+            self.assertFalse(board.fits(Placement(piece.kind, piece.rotation, piece.x, piece.y + 1)))
+
+    def test_four_lines_are_cleared(self):
+        rows = Board().rows[:-4] + ((1,) * 4 + (0,) + (1,) * 5,) * 4
+        board = Board(rows)
+        piece, _ = plan(board, Placement(2), 1, "normal")
+        after, lines = board.lock(piece)
+        self.assertEqual(lines, 4)
+        self.assertEqual(after.rows, Board().rows)
+
+
+    def test_gravity_and_lock_use_time(self):
+        board = Board()
+        live = Falling(1)
+        self.assertFalse(live.step(board, .2, 0))
+        self.assertEqual(live.piece.y, -2)
+        self.assertFalse(live.step(board, .9, 0))
+        self.assertFalse(live.step(board, .11, 0))
+        self.assertEqual(live.piece.y, -1)
+        live.piece = board.landing(live.piece)
+        self.assertFalse(live.step(board, .01, 0))
+        self.assertFalse(live.step(board, .49, 0))
+        self.assertTrue(live.step(board, .02, 0))
+
+    def test_normal_attack_tables(self):
+        self.assertEqual(lines_sent(CLEARS, 3, 2, 10), 4)
+        self.assertEqual(lines_sent(CLEARS, 4, 2, 75), 6)
+        self.assertEqual(lines_sent(COMBOS, 5, 6, 10), 1)
+
+
+class BotTest(ServerTest):
+    async def eventually(self, predicate):
+        async with asyncio.timeout(7):
+            while not predicate():
+                await asyncio.sleep(.035)
+
+    async def test_real_server_chat_follow_and_game(self):
+        controller = await self.player("captain")
+        stranger = await self.player("stranger")
+        room = await controller.create_room(options="N000MNN", limit=3)
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: room in bot.rooms and bot.whisper)
+        stranger.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot leave")))
+        await asyncio.sleep(.15)
+        self.assertIsNone(bot.target)
+        # Lobby, room and whisper are each handled on their own authenticated connection.
+        controller.lobby.say("Chatting_HanChatStringToS",
+                             chat=dict(text=dict(message="!bot follow captain")))
+        await self.eventually(lambda: bot.room_id == room and bot.seat is not None)
+        await asyncio.sleep(.55)
+        controller.room.say("Chatting_ChatStringToS", k41e="!bot level hard")
+        await self.eventually(lambda: bot.level == "hard")
+        await asyncio.sleep(.55)
+        _, wire, _ = await json_request(self.host, False, op="friends", name="captain",
+                                             ticket=(await self.ticket("captain")))
+        self.addCleanup(wire.close)
+        send_json(wire, op="whisper", name="Tet4Bot", text="!bot speed 120")
+        await self.eventually(lambda: bot.ppm == 120)
+        await stranger.join_room(room)
+        controller.room.say("Room_OrderTypeLetsGameStartTetris",
+                            players=["captain", "Tet4Bot", "", "", "", ""], teams=[0] * 6)
+        await controller.room.hear(START)
+        piece = await controller.room.hear("Room_OrderTypePolyMinoPutTetris")
+        self.assertEqual((piece.seat, sum(bool(cell) for cell in piece._2)), (1, 4))
+        board = await stranger.room.hear("Room_OrderTypeBasicDataTetris")
+        self.assertEqual((board.seat, len(board._7), len(board._8)), (1, 200, 200))
+        for field, value in board_recipient(2, 0).items():
+            self.assertEqual(getattr(board, field), value)
+        controller.room.say("Room_OrderTypeGarbageSendTetris", seat=0, _1=2, _2=4, _3=2)
+        risen = await controller.room.hear("Room_OrderTypeLineUpTetris")
+        self.assertEqual((risen._2, risen._3, risen._4), (1, 4, 2))
+        self.assertEqual(bot.board.rows[-1], (15, 15, 15, 15, 0, 15, 15, 15, 15, 15))
+        await controller.die()
+        done = await controller.room.hear(OUT)
+        self.assertEqual(done.seat, 1)
+        await self.eventually(lambda: not bot.round_active)
+        send_json(wire, op="whisper", name="Tet4Bot", text="!bot leave")
+        await self.eventually(lambda: bot.room_id is None)
+        self.assertFalse(running.done())
+
+    async def test_bot_can_host_with_an_explicit_start(self):
+        controller = await self.player("captain")
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: bot.whisper)
+        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot create")))
+        await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
+        await controller.join_room(bot.room_id)
+        await self.eventually(lambda: 1 in bot.members)
+        await asyncio.sleep(.55)
+        controller.room.say("Chatting_ChatStringToS", k41e="!Tet4Bot start")
+        reply = await controller.room.hear(START)
+        self.assertEqual(reply.players[:2], ["Tet4Bot", "captain"])
+        self.assertEqual(reply.map, "노맵")
+
+    async def ticket(self, account):
+        _, writer, reply = await json_request(self.host, False, op="login", name=account,
+                                               password="test-pass-1")
+        writer.close()
+        return reply["ticket"]
+
+    @staticmethod
+    async def stop(task):
+        task.cancel()
+        results = await asyncio.gather(task, return_exceptions=True)
+        if not isinstance(results[0], asyncio.CancelledError):
+            raise results[0] or AssertionError("Bot stopped early")
