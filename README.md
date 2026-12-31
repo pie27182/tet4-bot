@@ -133,9 +133,10 @@ for web encoding. The RNG calls in `HgModel3.dll` include lobby facilities such 
 room names.
 
 The bot uses the same local CRT draw algorithm and ten-piece prefill. The process start time
-seeds it by default. `--seed` reproduces its own random stream under the same draw history.
-The desktop consumes its RNG for other operations, so equal process seeds alone cannot
-synchronize matches.
+seeds it by default. Each round discards the old bag without reseeding the CRT (0x57d020).
+`--seed` reproduces the bot's own random stream under the same draw history. The desktop
+also spends values on local operations such as game music and item selection, so equal
+process seeds alone cannot synchronize matches.
 
 On a server with [shared piece seeds](https://github.com/pie27182/tet4-server/blob/main/docs/PROTOCOL.md#shared-piece-seed-for-capable-clients),
 mapless Item and No Item rounds share the base queue when every participant supports it.

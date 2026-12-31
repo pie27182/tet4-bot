@@ -378,7 +378,11 @@ for line in sys.stdin:
         await controller.die()
         await self.eventually(lambda: not bot.round_active)
         self.assertEqual(bot.adaptation.memory["captain"].rounds, 1)
+        expected = Bag(bot.random.state)
         await start()
+        await self.eventually(lambda: len(bot.preview) == 9)
+        self.assertEqual([bot.falling.piece.kind, bot.upcoming, *bot.preview],
+                         [expected.next() for _ in range(11)])
         self.assertLess(bot.adaptive_target(time.monotonic())[0], first_pace)
 
     async def test_bot_can_host_a_round_with_a_confirmed_shared_bag(self):
@@ -401,7 +405,8 @@ for line in sys.stdin:
         self.assertIsNotNone(seed)
         await self.eventually(lambda: len(bot.preview) == 9)
         expected = Bag(seed)
-        self.assertEqual([bot.upcoming, *bot.preview], [expected.next() for _ in range(10)])
+        self.assertEqual([bot.falling.piece.kind, bot.upcoming, *bot.preview],
+                         [expected.next() for _ in range(11)])
 
     async def test_auto_starts_once_when_the_requesting_controller_joins(self):
         controller = await self.player("captain")

@@ -522,6 +522,8 @@ class Bot:
         self.round_teams = dict(enumerate(body.teams))
         shared = confirmed_piece_seed(body.cells)
         self.round_bag = self.bag if shared is None else Bag(shared)
+        self.round_bag.reset()                     # the desktop removes the local bag at 0x57d020
+        self.preview.clear()
         self.item_round = self.room_options[0] == "Y"
         self.inventory.clear()
         self.effects.clear()
@@ -684,9 +686,9 @@ class Bot:
                      _2=self.random.below(10), _3=kind)
 
     async def play_round(self, wire, seat):
+        await asyncio.sleep(COUNTDOWN)
         self.preview = deque(self.round_bag.next() for _ in range(LOOKAHEAD))
         self.upcoming = self.preview.popleft()
-        await asyncio.sleep(COUNTDOWN)
         kind, marks = self.advance_piece()
         tetrises = tspins = streak = sent = 0
         back_to_back = False
