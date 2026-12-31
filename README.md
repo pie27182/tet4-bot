@@ -35,11 +35,16 @@ controllers. Use `!Tet4Bot` in place of `!bot` to address one bot by nickname.
 | `!bot follow alice` | Follow Alice into eligible rooms on this channel |
 | `!bot stop` | Stop following or cancel a queued move |
 | `!bot leave` | Return to the lobby after the current round |
-| `!bot create` | Create a public No Item room from the lobby |
+| `!bot create` | Create and enter a public No Item room from the lobby |
+| `!bot create auto` | Create and enter a room, then start the first round when the controller who sent the command joins |
 | `!bot start` | Start a round when the bot is host and at least two players are ready |
 | `!bot level easy` | Choose `easy`, `normal` or `hard` and set its default pace |
 | `!bot speed 40` | Set the intentional hard-drop pace to 10–120 pieces per minute |
 | `!bot status` | Show room, difficulty, pace and follow target |
+
+The bot replies with the room number after entering. With `create auto`, other players
+can join but only the requesting controller triggers the first round. `!bot stop`
+cancels that automatic start and `!bot start` starts later rounds.
 
 The supported format is public No Item, free-for-all, with no map and no password.
 A room switch waits until the server ends the round. The bot answers in the chat that

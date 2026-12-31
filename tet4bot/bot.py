@@ -16,7 +16,7 @@ END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 PRESETS = {"easy": 22, "normal": 42, "hard": 65}
-HELP = ("!bot join ROOM | follow NICK | stop | leave | create | start | "
+HELP = ("!bot join ROOM | follow NICK | stop | leave | create [auto] | start | "
         "level easy/normal/hard | speed PPM | status")
 OPTIONS = "N000MNN"
 
@@ -41,6 +41,7 @@ class Bot:
         self.game_reader = self.play = None
         self.target = self.follow = self.pending = None
         self.leaving = self.round_active = False
+        self.auto_starter = self.create_reply = None
         self.cooldown = {}
         self.try_after = 0
         self.board = self.falling = None
@@ -112,12 +113,12 @@ class Bot:
         self.cooldown[who] = now + .5
         command, *args = text[1:] or ["help"]
         try:
-            result = self.act(command.lower(), args)
+            result = self.act(command.lower(), args, source, who)
         except (Failure, ValueError) as error:
             result = str(error)
         self.reply(source, who, result)
 
-    def act(self, command, args):
+    def act(self, command, args, source, who):
         value = args[0] if len(args) == 1 else ""
         if command in {"join", "follow", "level", "speed"} and not value:
             return HELP
@@ -127,37 +128,36 @@ class Bot:
             number = int(value)
             self.available(number, waiting=True)
             self.follow, self.target, self.try_after = None, number, 0
+            self.auto_starter = None
             when = " after the current round" if self.round_active else ""
             return f"Heading to room {number}{when}."
         if command == "follow":
             if value.casefold() == self.nickname.casefold():
                 raise Failure("Choose another player to follow.")
             self.follow, self.target, self.try_after = value, None, 0
+            self.auto_starter = None
             return f"Following {value} on this channel."
         if command == "stop" and not args:
             self.follow, self.target = None, None
-            return "Following stopped."
+            self.auto_starter = None
+            return "Following and automatic start cleared."
         if command == "leave" and not args:
             self.follow, self.target = None, 0
+            self.auto_starter = None
             return "Returning to the lobby after the current round."
-        if command == "create" and not args:
+        if command == "create" and (not args or args == ["auto"]):
             if self.room_id is not None or self.pending:
                 raise Failure("Leave the current room first.")
             self.follow, self.target, self.pending = None, None, "create"
+            self.create_reply = source, who
+            self.auto_starter = who if args else None
             self.lobby.say("Channel_AutoEnterRoomToS", member=self.nickname, room=0xFFFFFFFF,
                            title="Tet4 Bot", options=OPTIONS, limit=6, k200e="G", **self.channel_fields)
+            if args:
+                return f"Creating a public No Item room; I'll start when {who} joins."
             return "Creating a public No Item room."
         if command == "start" and not args:
-            if not self.game or self.room_host != self.nickname or self.seat is None:
-                raise Failure("Only the room host can start.")
-            if self.round_active or not supported(self.room_options):
-                raise Failure("Wait for a plain No Item round.")
-            players = [self.members.get(seat, "") if seat not in self.watching else ""
-                       for seat in range(6)]
-            if sum(bool(member) for member in players) < 2:
-                raise Failure("The room needs at least two players.")
-            self.game.say("Room_OrderTypeLetsGameStartTetris", seat=self.seat,
-                          players=players, teams=[0] * 6, map="노맵", _5=1)
+            self.start_round()
             return "Starting the round."
         if command == "level":
             if value not in PRESETS:
@@ -174,6 +174,19 @@ class Bot:
             following = f", following {self.follow}" if self.follow else ""
             return f"Tet4 Bot: {where}, {self.level}, {self.ppm} pieces/min{following}."
         return HELP
+
+    def start_round(self):
+        if not self.game or self.room_host != self.nickname or self.seat is None:
+            raise Failure("Only the room host can start.")
+        if self.round_active or not supported(self.room_options):
+            raise Failure("Wait for a plain No Item round.")
+        players = [self.members.get(seat, "") if seat not in self.watching else ""
+                   for seat in range(6)]
+        if sum(bool(member) for member in players) < 2:
+            raise Failure("The room needs at least two players.")
+        self.game.say("Room_OrderTypeLetsGameStartTetris", seat=self.seat,
+                      players=players, teams=[0] * 6, map="노맵", _5=1)
+        self.auto_starter = None
 
     def available(self, number, waiting=False):
         room = self.rooms.get(number)
@@ -231,13 +244,19 @@ class Bot:
                 self.command("lobby", body.chat.member, body.chat.text.message)
             elif event in ("Channel_GameJoinRoomToC", "Channel_CreateRoomToC") and self.pending:
                 self.pending = None
+                create_reply, self.create_reply = self.create_reply, None
                 try:
                     check(body)
                     if not supported(body.options):
                         raise Failure("The room changed to an unsupported mode.")
                     await self.enter_room(body)
                     self.target = None
+                    if create_reply:
+                        self.reply(*create_reply, f"I joined room {self.room_id}.")
                 except (Failure, OSError, TimeoutError) as error:
+                    if create_reply:
+                        self.auto_starter = None
+                        self.reply(*create_reply, "I could not create or enter the room.")
                     self.try_after = time.monotonic() + 5
                     log.info("Could not enter room: %s", error)
 
@@ -269,6 +288,11 @@ class Bot:
                     self.room_host = body.host
                     if body.member == self.nickname:
                         self.seat = body.seat
+                    if body.member == self.auto_starter and body.seat not in self.watching:
+                        try:
+                            self.start_round()
+                        except Failure as error:
+                            log.info("Could not start automatically: %s", error)
                 elif event == "Room_DeleteMemberToC":
                     if body.member == self.nickname:
                         if not self.leaving:
@@ -304,6 +328,7 @@ class Bot:
             self.watching.clear()
             self.game = self.game_reader = self.seat = self.room_id = None
             self.leaving = False
+            self.auto_starter = None
 
     def end_round(self):
         self.round_active = False

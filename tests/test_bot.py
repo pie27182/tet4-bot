@@ -125,6 +125,27 @@ class BotTest(ServerTest):
         self.assertEqual(reply.players[:2], ["Tet4Bot", "captain"])
         self.assertEqual(reply.map, "노맵")
 
+    async def test_auto_starts_once_when_the_requesting_controller_joins(self):
+        controller = await self.player("captain")
+        guest = await self.player("guest")
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: bot.whisper)
+        controller.lobby.say("Chatting_HanChatStringToS",
+                             chat=dict(text=dict(message="!bot create auto")))
+        await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
+        async with asyncio.timeout(3):
+            while (await controller.lobby.hear("Chatting_HanChatStringToC")).chat.text.message != f"I joined room {bot.room_id}.":
+                pass
+        await guest.join_room(bot.room_id)
+        await self.eventually(lambda: "guest" in bot.members.values())
+        self.assertFalse(bot.round_active)
+        await controller.join_room(bot.room_id)
+        started = await controller.room.hear(START)
+        self.assertEqual(started.players[:3], ["Tet4Bot", "guest", "captain"])
+        self.assertIsNone(bot.auto_starter)
+
     async def ticket(self, account):
         _, writer, reply = await json_request(self.host, False, op="login", name=account,
                                                password="test-pass-1")
