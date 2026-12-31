@@ -111,8 +111,8 @@ class EngineTest(unittest.TestCase):
 
     def test_defaults_are_strong_adaptive_model_and_auto_start(self):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
-        self.assertEqual((bot.mode, bot.ppm, bot.model_limit), ("model", 120, 120))
-        self.assertTrue(bot.auto_start)
+        self.assertEqual((bot.ppm, bot.auto_start), (120, True))
+        self.assertFalse(hasattr(bot, "mode"))
 
     def test_hold_swaps_the_piece_and_preserves_the_queue(self):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
@@ -378,7 +378,7 @@ for line in sys.stdin:
         await self.eventually(lambda: bot.room_id == next_room and bot.seat is not None)
         self.assertEqual(bot.follow, "captain")
 
-    async def test_model_can_be_selected_by_whisper_and_learns_between_rounds(self):
+    async def test_adaptive_model_learns_between_rounds(self):
         controller = await self.player("captain")
         room = await controller.create_room(options="N000MNN", limit=2)
         bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False, speed=120, seed=0)
@@ -386,23 +386,13 @@ for line in sys.stdin:
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: room in bot.rooms and bot.whisper)
-        self.assertEqual(bot.mode, "model")
-        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot mode classic")))
-        await self.eventually(lambda: bot.mode == "classic")
-        await asyncio.sleep(.55)
         controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot status")))
         line = None
         while not line or line.member != "Tet4Bot":
             line = (await controller.lobby.hear("Chatting_HanChatStringToC")).chat
-        self.assertIn("classic", line.text.message)
+        self.assertIn("adaptive", line.text.message)
         await asyncio.sleep(.55)
-        _, wire, _ = await json_request(self.host, False, op="friends", name="captain",
-                                         ticket=(await self.ticket("captain")))
-        self.addCleanup(wire.close)
-        send_json(wire, op="whisper", name="Tet4Bot", text="mode model")
-        await self.eventually(lambda: bot.mode == "model")
-        await asyncio.sleep(.55)
-        send_json(wire, op="whisper", name="Tet4Bot", text=f"join {room}")
+        controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=f"!bot join {room}")))
         await self.eventually(lambda: bot.room_id == room and bot.seat == 1)
         async def start():
             controller.room.say("Room_OrderTypeLetsGameStartTetris",
@@ -442,16 +432,12 @@ for line in sys.stdin:
         controller = await self.player("captain")
         controller.room_capability = SHARED_BAG
         bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False)
-        bot.auto_start = False
         running = asyncio.create_task(bot.run("test-pass-2", register=True))
         self.addAsyncCleanup(self.stop, running)
         await self.eventually(lambda: bot.whisper)
         controller.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message="!bot create")))
         await self.eventually(lambda: bot.room_id is not None and bot.seat == 0)
         await controller.join_room(bot.room_id)
-        await self.eventually(lambda: 1 in bot.members)
-        await asyncio.sleep(.55)
-        controller.room.say("Chatting_ChatStringToS", k41e="!Tet4Bot start")
         reply = await controller.room.hear(START)
         self.assertEqual(reply.players[:2], ["Tet4Bot", "captain"])
         self.assertEqual(reply.map, "노맵")
@@ -517,14 +503,14 @@ for line in sys.stdin:
         await asyncio.sleep(.55)
         await send(bob, "!bot release", "Control released")
         self.assertIsNone(bot.controller)
-        await send(alice, "!bot play", "alice now controls")
+        await send(alice, "!bot create", "alice now controls")
         await self.eventually(lambda: bot.room_id and bot.seat == 0)
         alice.lobby.close()
         await self.eventually(lambda: bot.controller is None)
         self.assertIsNotNone(bot.room_id)
         await asyncio.sleep(.55)
-        await send(bob, "!bot claim", "bobby now controls")
-        self.assertEqual(bot.controller, "bobby")
+        await send(bob, "!bot speed 70", "bobby now controls")
+        self.assertEqual((bot.controller, bot.ppm), ("bobby", 70))
 
     async def ticket(self, account):
         _, writer, reply = await json_request(self.host, False, op="login", name=account,

@@ -9,7 +9,7 @@ from collections import deque
 from . import items, model
 from .adaptive import Adaptation
 from .attack import CLEARS, CLEAR_LINES, COMBOS, NOTHING, clear_kind, lines_sent
-from .engine import HIDDEN, LOOKAHEAD, TON, Bag, Board, Falling, Placement, plan
+from .engine import HIDDEN, LOOKAHEAD, TON, Bag, Board, Falling, Placement
 from .protocol import (SHARED_BAG, Failure, Wire, board_recipient, check, confirmed_piece_seed,
                        directory, json_request, offer_piece_seed, send_json)
 from .tbp import Engine
@@ -20,9 +20,8 @@ END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 COUNTDOWN = 3
-MODES = ("model", "classic")
-USAGE = ("play", "join ROOM", "follow NICK", "stop", "leave", "create [items]", "start",
-         "team 0/1/2/3", "mode model/classic", "speed PPM", "status", "claim", "release", "help")
+USAGE = ("create [items]", "join ROOM", "follow NICK", "leave", "team 0/1/2/3",
+         "speed PPM", "status", "release", "help")
 COMMANDS = frozenset(entry.split()[0] for entry in USAGE)
 HELP = "Commands: " + " | ".join(USAGE)
 OPTIONS = "N000MNN"
@@ -37,19 +36,18 @@ def supported(options):
 
 class Bot:
     def __init__(self, host, channel, account, nick, controllers=(), tls=True, seed=None,
-                 speed=None, mode="model", engine=None):
+                 speed=None, engine=None):
         self.host, self.channel, self.account, self.nickname = host, channel, account, nick
         self.controllers = set(controllers)
         self.controller = None
         self.online_members = set()
         self.public_reply_at = 0
         self.tls = tls
-        self.ppm = self.model_limit = speed or 120
-        self.mode = mode
+        self.ppm = speed or 120
         self.engine = Engine(engine) if engine else None
         if self.engine:
             log.info("Cold Clear engine: %s", engine)
-        elif mode == "model":
+        else:
             log.info("No Cold Clear engine; using bundled adaptive DQN.")
         seed = int(time.time()) if seed is None else seed
         self.bag = Bag(seed)
@@ -154,8 +152,6 @@ class Bot:
             return
         command, *args = text
         command = command.lower()
-        if command == "play" and not args:
-            command, args = "create", ["auto"]
         now = time.monotonic()
         if self.controllers:
             if who not in self.controllers:
@@ -179,8 +175,7 @@ class Bot:
             return
         if not self.controllers and self.controller is None and result and command not in ("help", "status", "release"):
             self.controller = who
-            if command != "claim":
-                result = f"{who} now controls this bot. {result}"
+            result = f"{who} now controls this bot. {result}"
         if result is None:
             result = HELP if source == "whisper" else f"Prefix commands with !bot. {HELP}"
         self.reply(source, who, result)
@@ -194,8 +189,6 @@ class Bot:
         value = args[0] if len(args) == 1 else ""
         if command in {"join", "follow", "speed"} and not value:
             return None
-        if command == "claim" and not args and not self.controllers:
-            return f"{who} now controls this bot."
         if command == "release" and not args and who == self.controller:
             self.release_control()
             return "Control released. Anyone on this channel can control the bot."
@@ -229,13 +222,10 @@ class Bot:
             except Failure as error:
                 return f"Following {value}, but I cannot enter room {room.room} yet: {error}"
             return f"Following {value} on this channel; I will join room {room.room}."
-        if command == "stop" and not args:
-            self.follow, self.target = None, None
-            return "Following cleared."
         if command == "leave" and not args:
             self.follow, self.target = None, 0
-            return "Returning to the lobby after the current round."
-        if command == "create" and args in ([], ["auto"], ["items"], ["items", "auto"]):
+            return "Following cleared; returning to the lobby after the current round."
+        if command == "create" and args in ([], ["items"]):
             if self.room_id is not None or self.pending:
                 raise Failure("Leave the current room first.")
             self.follow, self.target, self.pending = None, None, "create"
@@ -245,9 +235,6 @@ class Bot:
                            title="Tet4 Bot", options=options, limit=6, k200e="G", **self.channel_fields)
             kind = "Item" if "items" in args else "No Item"
             return f"Creating a public {kind} room; I'll start when players are ready."
-        if command == "start" and not args:
-            self.start_round()
-            return "Starting the round."
         if command == "team":
             if value not in ("0", "1", "2", "3") or not self.game or self.seat is None:
                 raise Failure("Join a room and choose team 0, 1, 2 or 3.")
@@ -255,17 +242,10 @@ class Bot:
                 raise Failure("Wait until the round ends to change team.")
             self.change_team(int(value))
             return f"Team: {value}."
-        if command == "mode":
-            if value not in MODES:
-                raise Failure("Choose classic or model.")
-            if self.round_active:
-                raise Failure("Wait until the round ends to change mode.")
-            self.mode = value
-            return f"Mode: {self.mode}."
         if command == "speed":
             if not value.isascii() or not value.isdecimal() or not 10 <= int(value) <= 120:
                 raise Failure("Set a speed from 10 to 120 pieces/min.")
-            self.ppm = self.model_limit = int(value)
+            self.ppm = int(value)
             return f"Speed limit: {self.ppm} pieces/min."
         if command == "status" and not args:
             where = f"room {self.room_id}" if self.room_id is not None else "lobby"
@@ -283,9 +263,8 @@ class Bot:
                     else:
                         following += f" (room {room.room})"
             control = self.controller or ("configured players" if self.controllers else "unclaimed")
-            pace = (f"model, adaptive up to {self.model_limit}" if self.mode == "model"
-                    else f"classic, {self.ppm}")
-            return f"Tet4 Bot: {where}, {pace} pieces/min{following}. Controller: {control}."
+            return (f"Tet4 Bot: {where}, adaptive up to {self.ppm} pieces/min{following}. "
+                    f"Controller: {control}.")
         return None
 
     def room_players(self):
@@ -503,8 +482,7 @@ class Bot:
                     self.receive_attack(wire, body)
                 elif self.item_round and self.seat in self.players and event in ITEM_MESSAGES:
                     self.receive_item_message(wire, event, body)
-                elif (event == "Room_OrderTypePolyMinoPutTetris"
-                      and self.mode == "model" and self.board is not None):
+                elif event == "Room_OrderTypePolyMinoPutTetris" and self.board is not None:
                     if body.seat in self.players and body.seat in self.adaptation.samples:
                         self.adaptation.samples[body.seat].placed.append(time.monotonic())
                 elif event == "Room_OrderTypeCheckCollapseTetris" and body.seat != self.seat:
@@ -571,9 +549,8 @@ class Bot:
         self.remote_lines = {}
         self.held = None
         self.start_attempt_at = 0
-        if self.mode == "model":
-            opponents = {seat: body.players[seat] for seat in self.opponents()}
-            self.adaptation.begin(opponents, time.monotonic() + COUNTDOWN)
+        opponents = {seat: body.players[seat] for seat in self.opponents()}
+        self.adaptation.begin(opponents, time.monotonic() + COUNTDOWN)
         self.overflow = False
         self.play = asyncio.create_task(self.play_round(wire, self.seat))
 
@@ -815,7 +792,7 @@ class Bot:
         opponents = self.players & self.adaptation.samples.keys()
         selected = {self.controller} if self.controller else self.controllers
         preferred = {seat for seat in opponents if self.adaptation.samples[seat].name in selected}
-        return self.adaptation.target(preferred or opponents, now, self.model_limit)
+        return self.adaptation.target(preferred or opponents, now, self.ppm)
 
     def change_team(self, team):
         self.teams[self.seat] = team
@@ -842,10 +819,9 @@ class Bot:
 
     async def place(self, wire, falling, chain, streak):
         last = at = born = time.monotonic()
-        model_mode = self.mode == "model"
-        pace, power = self.adaptive_target(born) if model_mode else (self.ppm, 0)
+        pace, power = self.adaptive_target(born)
         planned, keys = None, ()
-        external = model_mode and self.engine and self.room_options[0] == "N"
+        external = self.engine and self.room_options[0] == "N"
         held_this_piece = False
         while self.opponents() and not self.overflow and self.falling is falling:
             now = time.monotonic()
@@ -859,7 +835,7 @@ class Bot:
                     answer = None
                 elif piece.kind == TON:
                     answer = board.landing(piece), ("drop",)
-                elif model_mode:
+                else:
                     answer = None
                     if external:
                         if held_this_piece or upcoming is None:
@@ -892,16 +868,13 @@ class Bot:
                         answer = await asyncio.to_thread(model.plan, board, piece, power=power,
                                                          upcoming=upcoming, players=len(self.players),
                                                          chain=chain, turn=falling.turn)
-                else:
-                    answer = await asyncio.to_thread(plan, board, piece, upcoming, "normal")
                 if board is not self.board or piece != falling.piece or self.falling is not falling:
                     continue
                 planned = board, piece, upcoming, dark
                 keys = answer[1] if answer else ()
             now = time.monotonic()
             action = None
-            ppm = min(pace, self.model_limit) if model_mode else self.ppm
-            if keys and now >= at and (keys[0] != "drop" or now - born >= 60 / ppm):
+            if keys and now >= at and (keys[0] != "drop" or now - born >= 60 / pace):
                 action, keys = keys[0], keys[1:]
                 at = now + (.033 if action == "down" else .075)
             other_lines = [count for other, count in self.remote_lines.items() if other in self.players]
