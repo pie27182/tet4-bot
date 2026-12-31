@@ -123,14 +123,18 @@ class Board:
                     queue.append((moved, keys + (action,)))
         yield from stops.items()
 
-    def value(self, lines, easy=False):
+    def shape_stats(self):
         heights, holes = [], 0
         for col in zip(*self.rows):
             start = next((i for i, cell in enumerate(col) if cell), len(col))
             heights.append(len(col) - start)
             holes += col[start:].count(0)
         roughness = sum(abs(a - b) for a, b in zip(heights, heights[1:]))
-        return 42 * lines - (9 if easy else 27) * holes - 3 * sum(heights) - 5 * max(heights) - roughness
+        return holes, roughness, sum(heights), max(heights)
+
+    def value(self, lines, easy=False):
+        holes, roughness, total, peak = self.shape_stats()
+        return 42 * lines - (9 if easy else 27) * holes - 3 * total - 5 * peak - roughness
 
 
 def ranked(board, start, easy=False):

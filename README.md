@@ -49,8 +49,10 @@ address one bot by nickname.
 | `!bot create` | Create and enter a public No Item room from the lobby |
 | `!bot create auto` | Create and enter a room, then start the first round when the controller who sent the command joins |
 | `!bot start` | Start a round when the bot is host and at least two players are ready |
-| `!bot level easy` | Choose `easy`, `normal` or `hard` and set its default pace |
-| `!bot speed 40` | Set the intentional hard-drop pace to 10–120 pieces per minute |
+| `!bot mode model` | Switch to the learned placement policy and adaptive pace between rounds |
+| `!bot mode classic` | Switch back to the original search and fixed pace between rounds |
+| `!bot level easy` | Choose the classic search level and set the pace or model pace limit |
+| `!bot speed 40` | Set the intentional hard-drop pace or model pace limit to 10–120 pieces per minute |
 | `!bot status` | Show room, difficulty, pace and follow target |
 
 The bot replies with the room number after entering. With `create auto`, other players
@@ -63,11 +65,23 @@ received the command.
 
 ## How it plays
 
-The bot has a seeded seven-piece bag and a graph search over legal moves and rotations.
-It penalizes holes, stack height and steep edges, and rewards line clears. Easy and
-normal evaluate the current piece. Hard also considers one visible preview. The player
-executes moves through gravity, contact delay, rotation and collision checks.
-The pace caps deliberate hard drops. Pieces can still lock from gravity.
+The bot has a seeded seven-piece bag and searches legal moves and rotations. Both modes
+execute moves through gravity, contact delay, rotation and collision checks. The pace
+caps deliberate hard drops. Pieces can still lock from gravity.
+
+**Classic** is the default. It penalizes holes, stack height and steep edges, and rewards
+line clears. Easy and normal evaluate the current piece. Hard considers one visible preview.
+
+**Model** ranks reachable placements with a pretrained Tetris DQN. Start with `--mode model`
+or whisper `/w Tet4Bot !bot mode model` between rounds. The model uses cleared lines, holes,
+adjacent height differences and total height after clearing. The included 9,220-byte weights
+run on the CPU in standard Python.
+
+After ten seconds and at least two observed placements, model mode adjusts its hard-drop
+pace to the controlling player's recent placements. If the controller is sitting out, it
+matches the fastest observed opponent instead. It uses up to 15 seconds of regular room
+messages and respects the limit set by `--speed` or the level preset. The weights stay fixed,
+and observations are discarded at the end of the round.
 
 Wire fields and room flow come from the server's message table and the desktop client.
 The client reports its own placements, clears, garbage and measured statistics through
@@ -85,7 +99,18 @@ In multiplayer, the arrival time of an opponent's attack affects the board and a
 | [nuno-faria/tetris-ai](https://github.com/nuno-faria/tetris-ai) | [MIT](https://github.com/nuno-faria/tetris-ai/blob/master/LICENSE) | A Python reinforcement-learning project, started in 2019 |
 
 The creation dates point to public work before widely available generative coding assistants.
-They do not certify every later commit. This bot uses its own hand-written scoring and search.
+They do not certify every later commit.
+
+Model mode bundles the dense weights from the MIT-licensed
+[`sample.keras`](https://github.com/nuno-faria/tetris-ai/blob/b7aef86fca9a04425dd0cffe14eceee18811563e/sample.keras).
+The weights are exported without the training state. Each neuron's input weights followed by
+its bias are stored as little-endian float32 values, for layers 4 → 32 → 32 → 32 → 1.
+The original license is in [`tet4bot/tetris-dqn.LICENSE`](tet4bot/tetris-dqn.LICENSE).
+
+The MIT-licensed [Tetris RL Web](https://github.com/art-ps/tetris-rl-web) also runs a
+pretrained DQN on the CPU, using a larger exported model. The
+[AI-Adaptive Tetris demo](https://github.com/Simba-Amatya/Adaptive_Difficulty_in_Tetris_Using_Machine-Learning)
+estimates skill from local input and board telemetry to adjust its single-player rules.
 
 ## Verify
 
