@@ -2,6 +2,7 @@ import asyncio
 import unittest
 
 from tests.support import ServerTest
+from tet4bot import model
 from tet4bot.attack import CLEARS, COMBOS, lines_sent
 from tet4bot.bot import Bot, OUT, START
 from tet4bot.engine import Bag, Board, Falling, Placement, plan
@@ -37,6 +38,22 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(lines, 4)
         self.assertEqual(after.rows, Board().rows)
 
+    def test_model_scores_and_reachable_moves(self):
+        # Reference output from sample.keras's float32 tensors.
+        for features, expected in (((0, 0, 0, 0), 63.022305), ((1, 0, 4, 16), 67.89586),
+                                   ((0, 7, 9, 36), 14.680106), ((4, 0, 0, 0), 59.74088)):
+            self.assertAlmostEqual(model.score(features), expected, delta=.0001)
+        board = Board().rise((3, 5))
+        spawn = Placement(0)
+        move = model.plan(board, spawn)
+        self.assertIn(move, tuple(board.plans(spawn)))
+        self.assertEqual(move, model.plan(board, spawn))
+
+    def test_model_pace_uses_a_bounded_window(self):
+        self.assertEqual(model.matching_pace([3, 4], 0, 8, 42), 42)
+        self.assertEqual(model.matching_pace([2, 6, 9, 12, 16, 20], 0, 20, 42), 20)
+        self.assertEqual(model.matching_pace(list(range(21)), 0, 20, 42), 42)
+        self.assertEqual(model.matching_pace([2, 6, 9, 12, 16, 20], 0, 40, 42), 10)
 
     def test_gravity_and_lock_use_time(self):
         board = Board()
@@ -108,6 +125,37 @@ class BotTest(ServerTest):
         send_json(wire, op="whisper", name="Tet4Bot", text="!bot leave")
         await self.eventually(lambda: bot.room_id is None)
         self.assertFalse(running.done())
+
+    async def test_model_can_be_selected_by_whisper_and_plays(self):
+        controller = await self.player("captain")
+        room = await controller.create_room(options="N000MNN", limit=2)
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", ["captain"], tls=False, speed=120)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: room in bot.rooms and bot.whisper)
+        self.assertEqual(bot.mode, "classic")
+        _, wire, _ = await json_request(self.host, False, op="friends", name="captain",
+                                         ticket=(await self.ticket("captain")))
+        self.addCleanup(wire.close)
+        send_json(wire, op="whisper", name="Tet4Bot", text="!bot mode model")
+        await self.eventually(lambda: bot.mode == "model")
+        await asyncio.sleep(.55)
+        send_json(wire, op="whisper", name="Tet4Bot", text=f"!bot join {room}")
+        await self.eventually(lambda: bot.room_id == room and bot.seat == 1)
+        controller.room.say("Room_OrderTypeLetsGameStartTetris",
+                            players=["captain", "Tet4Bot", "", "", "", ""], teams=[0] * 6)
+        await controller.room.hear(START)
+        await self.eventually(lambda: bot.round_active)
+        board = Board()
+        piece = board.landing(Placement(1))
+        controller.room.say("Room_OrderTypePolyMinoPutTetris", seat=0, **piece.wire())
+        await self.eventually(lambda: len(bot.remote_placements[0]) == 1)
+        async with asyncio.timeout(7):
+            while (answer := await controller.room.hear("Room_OrderTypePolyMinoPutTetris")).seat != 1:
+                pass
+        expected, _ = model.plan(board, Placement(Bag(0).next()))
+        for field, value in expected.wire().items():
+            self.assertEqual(getattr(answer, field), value)
 
     async def test_bot_can_host_with_an_explicit_start(self):
         controller = await self.player("captain")

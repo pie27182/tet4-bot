@@ -4,8 +4,10 @@ import asyncio
 import json
 import logging
 import time
+from collections import deque
 from random import Random
 
+from . import model
 from .attack import CLEARS, COMBOS, lines_sent
 from .engine import HIDDEN, Bag, Board, Falling, plan
 from .protocol import Failure, Wire, board_recipient, check, directory, json_request, send_json
@@ -16,8 +18,9 @@ END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 PRESETS = {"easy": 22, "normal": 42, "hard": 65}
+MODES = ("classic", "model")
 HELP = ("Commands: !bot play | join ROOM | follow NICK | stop | leave | create [auto] | start | "
-        "level easy/normal/hard | speed PPM | status | claim | release")
+        "mode classic/model | level easy/normal/hard | speed PPM | status | claim | release")
 OPTIONS = "N000MNN"
 
 
@@ -27,7 +30,7 @@ def supported(options):
 
 class Bot:
     def __init__(self, host, channel, account, nick, controllers=(), tls=True, seed=0,
-                 level="normal", speed=None):
+                 level="normal", speed=None, mode="classic"):
         self.host, self.channel, self.account, self.nickname = host, channel, account, nick
         self.controllers = set(controllers)
         self.controller = None
@@ -35,6 +38,7 @@ class Bot:
         self.public_reply_at = 0
         self.tls = tls
         self.level, self.ppm = level, speed or PRESETS[level]
+        self.mode = mode
         self.bag = Bag(seed)
         self.holes = Random(seed + 1)
         self.rooms, self.members, self.players, self.watching = {}, {}, set(), set()
@@ -50,6 +54,7 @@ class Bot:
         self.board = self.falling = None
         self.cleared_lines = self.longest_combo = 0
         self.remote_lines = {}
+        self.remote_placements = {}
         self.overflow = False
 
     async def run(self, password, register=False):
@@ -194,6 +199,13 @@ class Bot:
         if command == "start" and not args:
             self.start_round()
             return "Starting the round."
+        if command == "mode":
+            if value not in MODES:
+                raise Failure("Choose classic or model.")
+            if self.round_active:
+                raise Failure("Wait until the round ends to change mode.")
+            self.mode = value
+            return f"Mode: {self.mode}."
         if command == "level":
             if value not in PRESETS:
                 raise Failure("Choose easy, normal or hard.")
@@ -208,7 +220,9 @@ class Bot:
             where = f"room {self.room_id}" if self.room_id is not None else "lobby"
             following = f", following {self.follow}" if self.follow else ""
             control = self.controller or ("configured players" if self.controllers else "unclaimed")
-            return f"Tet4 Bot: {where}, {self.level}, {self.ppm} pieces/min{following}. Controller: {control}."
+            pace = (f"model, adaptive up to {self.ppm}" if self.mode == "model"
+                    else f"classic, {self.level}, {self.ppm}")
+            return f"Tet4 Bot: {where}, {pace} pieces/min{following}. Controller: {control}."
         return None
 
     def start_round(self):
@@ -356,6 +370,10 @@ class Bot:
                     self.share_board(wire, body.value)
                 elif event == "Room_OrderTypeGarbageSendTetris":
                     self.receive_attack(wire, body)
+                elif (event == "Room_OrderTypePolyMinoPutTetris"
+                      and self.mode == "model" and self.board is not None):
+                    if body.seat != self.seat and body.seat in self.players:
+                        self.remote_placements[body.seat].append(time.monotonic())
                 elif event == "Room_OrderTypeCheckCollapseTetris" and body.seat != self.seat:
                     counts = (1, 2, 3, 4, 4, 1, 2, 3, 1, 2, 3, 0, 0, 1, 1)
                     if body.seat in self.players and body._2 < len(counts):
@@ -379,6 +397,7 @@ class Bot:
         self.round_active = False
         self.board = self.falling = None
         self.players.clear()
+        self.remote_placements.clear()
         if self.play:
             self.play.cancel()
             self.play = None
@@ -396,6 +415,7 @@ class Bot:
         self.board = Board()
         self.cleared_lines = self.longest_combo = 0
         self.remote_lines = {}
+        self.remote_placements = {seat: deque(maxlen=64) for seat in self.players}
         self.overflow = False
         self.play = asyncio.create_task(self.play_round(wire, self.seat))
 
@@ -439,7 +459,7 @@ class Bot:
             if not self.board.fits(falling.piece):
                 wire.say("Room_OrderTypePolyMinoPutPieceTetris", seat=seat, **falling.piece.wire())
                 break
-            if not await self.place(falling, upcoming, seat):
+            if not await self.place(falling, upcoming, seat, start):
                 break
             placement, board = falling.piece, self.board
             self.falling = None
@@ -472,20 +492,35 @@ class Bot:
         self.players.discard(seat)
 
 
-    async def place(self, falling, upcoming, seat):
+    def adaptive_pace(self, start, now):
+        opponents = self.players - {self.seat}
+        selected = {self.controller} if self.controller else self.controllers
+        preferred = {seat for seat in opponents if self.members.get(seat) in selected}
+        observed = [self.remote_placements[seat] for seat in preferred or opponents
+                    if len(self.remote_placements[seat]) >= 2]
+        return max((model.matching_pace(samples, start, now, self.ppm)
+                    for samples in observed), default=self.ppm)
+
+    async def place(self, falling, upcoming, seat, start):
         last = at = born = time.monotonic()
+        model_mode = self.mode == "model"
+        pace = self.adaptive_pace(start, born) if model_mode else self.ppm
         planned, keys = None, ()
         while self.players - {seat} and not self.overflow:
             board, piece = self.board, falling.piece
             if (board, piece) != planned:
-                answer = await asyncio.to_thread(plan, board, piece, upcoming, self.level)
+                if model_mode:
+                    answer = await asyncio.to_thread(model.plan, board, piece)
+                else:
+                    answer = await asyncio.to_thread(plan, board, piece, upcoming, self.level)
                 if board is not self.board or piece != falling.piece:
                     continue
                 planned = board, piece
                 keys = answer[1] if answer else ()
             now = time.monotonic()
             action = None
-            if keys and now >= at and (keys[0] != "drop" or now - born >= 60 / self.ppm):
+            ppm = min(pace, self.ppm) if model_mode else self.ppm
+            if keys and now >= at and (keys[0] != "drop" or now - born >= 60 / ppm):
                 action, keys = keys[0], keys[1:]
                 at = now + (.033 if action == "down" else .075)
             other_lines = [count for other, count in self.remote_lines.items() if other in self.players]

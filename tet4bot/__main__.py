@@ -7,7 +7,7 @@ import ipaddress
 import logging
 import os
 
-from .bot import Bot, PRESETS
+from .bot import Bot, MODES, PRESETS
 from .protocol import Failure
 
 
@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--controller", action="append", default=[], metavar="NICK",
                         help="restrict chat control to this nickname (repeatable)")
     parser.add_argument("--level", choices=PRESETS, default="normal")
+    parser.add_argument("--mode", choices=MODES, default="classic",
+                        help="classic search or a learned policy with adaptive pace")
     parser.add_argument("--speed", type=int, choices=range(10, 121), metavar="PPM")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--register", action="store_true")
@@ -36,7 +38,7 @@ def main():
     password = os.environ.get("TET4_BOT_PASSWORD") or getpass.getpass("Tet4 account password: ")
     bot = Bot(args.host, args.channel, args.account, args.nick, args.controller,
               tls=False if args.local_plaintext else True, seed=args.seed,
-              level=args.level, speed=args.speed)
+              level=args.level, speed=args.speed, mode=args.mode)
     try:
         asyncio.run(bot.run(password, register=args.register))
     except KeyboardInterrupt:
