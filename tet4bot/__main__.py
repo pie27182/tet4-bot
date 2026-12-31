@@ -17,7 +17,8 @@ def main():
     parser.add_argument("--channel", type=int, default=1, choices=range(1, 1000), metavar="N")
     parser.add_argument("--account", required=True)
     parser.add_argument("--nick", default="Tet4Bot", help="nickname when setting up a new account")
-    parser.add_argument("--controller", required=True, action="append", metavar="NICK")
+    parser.add_argument("--controller", action="append", default=[], metavar="NICK",
+                        help="restrict chat control to this nickname (repeatable)")
     parser.add_argument("--level", choices=PRESETS, default="normal")
     parser.add_argument("--speed", type=int, choices=range(10, 121), metavar="PPM")
     parser.add_argument("--seed", type=int, default=0)

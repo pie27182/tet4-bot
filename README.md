@@ -13,7 +13,7 @@ git clone https://github.com/pie27182/tet4-server.git
 git clone https://github.com/pie27182/tet4-bot.git
 export PYTHONPATH="$PWD/tet4-server${PYTHONPATH:+:$PYTHONPATH}"
 cd tet4-bot
-python3 -m tet4bot --host YOUR_SERVER --account tet4bot --nick Tet4Bot --controller YourNickname --register
+python3 -m tet4bot --host YOUR_SERVER --account tet4bot --nick Tet4Bot --register
 ```
 
 The account password is prompted securely, or read from `TET4_BOT_PASSWORD` for service
@@ -25,12 +25,23 @@ whisper service on 10455. One process stays on one channel, selected with `--cha
 
 ## Chat
 
-Send commands in lobby chat, room chat or a whisper to the bot. Only the server-provided
-nicknames listed with `--controller` can issue commands. Repeat the flag for additional
-controllers. Use `!Tet4Bot` in place of `!bot` to address one bot by nickname.
+Send commands in lobby chat, room chat or a whisper to the bot. By default, the first
+player on the same channel to give an accepted control command gets exclusive control.
+`!bot play` claims control, creates the room and starts the first round when you
+join. Alternatively, reserve control with `!bot claim`. Help, status and invalid commands
+leave ownership alone. Use `!bot release` to hand control back. Leaving the channel also
+releases control and cancels queued movement and automatic start. The current round
+continues.
+
+Pass `--controller YourNickname` at startup for a fixed list of allowed nicknames.
+Repeat the flag for additional controllers. Use `!Tet4Bot` in place of `!bot` to
+address one bot by nickname.
 
 | Command | Action |
 | --- | --- |
+| `!bot play` | Create a room and start the first round when you join |
+| `!bot claim` | Take control when no one controls the bot |
+| `!bot release` | Give up control in first-player mode |
 | `!bot join 12` | Move to room 12 as soon as it is available and the current round ends |
 | `!bot follow alice` | Follow Alice into eligible rooms on this channel |
 | `!bot stop` | Stop following or cancel a queued move |

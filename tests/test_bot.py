@@ -146,6 +146,44 @@ class BotTest(ServerTest):
         self.assertEqual(started.players[:3], ["Tet4Bot", "guest", "captain"])
         self.assertIsNone(bot.auto_starter)
 
+    async def test_unrestricted_bot_locks_to_first_valid_command_and_releases(self):
+        alice = await self.player("alice")
+        bob = await self.player("bobby")
+        bot = Bot(self.host, 1, "botaccount", "Tet4Bot", tls=False)
+        running = asyncio.create_task(bot.run("test-pass-2", register=True))
+        self.addAsyncCleanup(self.stop, running)
+        await self.eventually(lambda: "bobby" in bot.online_members)
+
+        async def send(player, message, reply_start):
+            player.lobby.say("Chatting_HanChatStringToS", chat=dict(text=dict(message=message)))
+            async with asyncio.timeout(3):
+                while True:
+                    line = (await player.lobby.hear("Chatting_HanChatStringToC")).chat
+                    if line.member == "Tet4Bot" and line.text.message.startswith(reply_start):
+                        return
+
+        await send(alice, "!bot status", "Tet4 Bot:")
+        self.assertIsNone(bot.controller)
+        await asyncio.sleep(.55)
+        await send(alice, "!bot speed absurd", "Set a speed")
+        self.assertIsNone(bot.controller)
+        await send(bob, "!bot level hard", "bobby now controls")
+        await send(alice, "!bot level easy", "bobby currently controls")
+        self.assertEqual((bot.controller, bot.level), ("bobby", "hard"))
+        await asyncio.sleep(.55)
+        await send(bob, "!bot release", "Control released")
+        self.assertIsNone(bot.controller)
+        await send(alice, "!bot play", "alice now controls")
+        await self.eventually(lambda: bot.room_id and bot.seat == 0)
+        self.assertEqual(bot.auto_starter, "alice")
+        alice.lobby.close()
+        await self.eventually(lambda: bot.controller is None)
+        self.assertIsNone(bot.auto_starter)
+        self.assertIsNotNone(bot.room_id)
+        await asyncio.sleep(.55)
+        await send(bob, "!bot claim", "bobby now controls")
+        self.assertEqual(bot.controller, "bobby")
+
     async def ticket(self, account):
         _, writer, reply = await json_request(self.host, False, op="login", name=account,
                                                password="test-pass-1")

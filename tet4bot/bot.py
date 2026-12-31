@@ -16,8 +16,8 @@ END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
 SPEED = "Room_OrderTypeSetSpeedLevelTetris"
 PRESETS = {"easy": 22, "normal": 42, "hard": 65}
-HELP = ("!bot join ROOM | follow NICK | stop | leave | create [auto] | start | "
-        "level easy/normal/hard | speed PPM | status")
+HELP = ("Commands: !bot play | join ROOM | follow NICK | stop | leave | create [auto] | start | "
+        "level easy/normal/hard | speed PPM | status | claim | release")
 OPTIONS = "N000MNN"
 
 
@@ -26,10 +26,13 @@ def supported(options):
 
 
 class Bot:
-    def __init__(self, host, channel, account, nick, controllers, tls=True, seed=0,
+    def __init__(self, host, channel, account, nick, controllers=(), tls=True, seed=0,
                  level="normal", speed=None):
         self.host, self.channel, self.account, self.nickname = host, channel, account, nick
         self.controllers = set(controllers)
+        self.controller = None
+        self.online_members = set()
+        self.public_reply_at = 0
         self.tls = tls
         self.level, self.ppm = level, speed or PRESETS[level]
         self.bag = Bag(seed)
@@ -105,23 +108,55 @@ class Bot:
 
     def command(self, source, who, text):
         text = text.split()
-        if not text or text[0].lower() not in ("!bot", f"!{self.nickname.lower()}") or who not in self.controllers:
+        if not text or not who or who == self.nickname:
             return
+        if text[0].lower() not in ("!bot", f"!{self.nickname.lower()}"):
+            return
+        command, *args = text[1:] or ["help"]
+        command = command.lower()
+        if command == "play" and not args:
+            command, args = "create", ["auto"]
         now = time.monotonic()
+        if self.controllers:
+            if who not in self.controllers:
+                return
+        elif who != self.controller:
+            if source == "whisper" and who not in self.online_members:
+                return
+            if (self.controller and command not in ("help", "status")) or command == "release":
+                if self.controller and now >= self.public_reply_at:
+                    self.public_reply_at = now + 2
+                    self.reply(source, who, f"{self.controller} currently controls this bot.")
+                return
+
         if now < self.cooldown.get(who, 0):
             return
         self.cooldown[who] = now + .5
-        command, *args = text[1:] or ["help"]
         try:
-            result = self.act(command.lower(), args, source, who)
+            result = self.act(command, args, source, who)
         except (Failure, ValueError) as error:
-            result = str(error)
-        self.reply(source, who, result)
+            self.reply(source, who, str(error))
+            return
+        if not self.controllers and self.controller is None and result and command not in ("help", "status", "release"):
+            self.controller = who
+            if command != "claim":
+                result = f"{who} now controls this bot. {result}"
+        self.reply(source, who, result or HELP)
+
+    def release_control(self):
+        self.controller = None
+        self.follow = self.target = self.auto_starter = self.create_reply = None
+        self.public_reply_at = 0
 
     def act(self, command, args, source, who):
         value = args[0] if len(args) == 1 else ""
         if command in {"join", "follow", "level", "speed"} and not value:
-            return HELP
+            return None
+        if command == "claim" and not args and not self.controllers:
+            return f"{who} now controls this bot."
+        if command == "release" and not args and who == self.controller:
+            self.release_control()
+            return "Control released. Anyone on this channel can control the bot."
         if command == "join":
             if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 100:
                 raise Failure("Use a room number from 1 to 100.")
@@ -172,8 +207,9 @@ class Bot:
         if command == "status" and not args:
             where = f"room {self.room_id}" if self.room_id is not None else "lobby"
             following = f", following {self.follow}" if self.follow else ""
-            return f"Tet4 Bot: {where}, {self.level}, {self.ppm} pieces/min{following}."
-        return HELP
+            control = self.controller or ("configured players" if self.controllers else "unclaimed")
+            return f"Tet4 Bot: {where}, {self.level}, {self.ppm} pieces/min{following}. Controller: {control}."
+        return None
 
     def start_round(self):
         if not self.game or self.room_host != self.nickname or self.seat is None:
@@ -238,6 +274,15 @@ class Bot:
                     self.rooms[body.info.room] = body.info
                 else:
                     self.rooms.pop(body.info.room, None)
+            elif event == "Channel_GetMemberListToC":
+                self.online_members = {member.member for member in body.members}
+            elif event == "Channel_AddMemberToC":
+                self.online_members.add(body.member)
+            elif event == "Channel_DeleteMemberToC":
+                self.online_members.discard(body.member)
+                self.cooldown.pop(body.member, None)
+                if body.member == self.controller:
+                    self.release_control()
             elif event == "Channel_DetectGhostToC":
                 self.lobby.say("Channel_DetectGhostToS", value=59 - body.value)
             elif event == "Chatting_HanChatStringToC":
