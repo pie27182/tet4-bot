@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from types import SimpleNamespace
 
 from tests.support import ServerTest
 from tet4bot import model
@@ -10,6 +11,34 @@ from tet4bot.protocol import board_recipient, json_request, send_json
 
 
 class EngineTest(unittest.TestCase):
+    def test_follow_refreshes_room_list_and_navigates_to_target(self):
+        bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
+        bot.follow = "captain"
+        bot.channel_fields = dict(game_id="TET4", sub_id="arena", channel_id="channel")
+
+        class Lobby:
+            def __init__(self):
+                self.sent = []
+
+            def say(self, name, **fields):
+                self.sent.append((name, fields))
+
+        bot.lobby = Lobby()
+        bot.refresh_rooms_if_due()
+        self.assertEqual(bot.lobby.sent[0][0], "Channel_GetRoomListToS")
+
+        bot.rooms = {12: SimpleNamespace(
+            room=12, state=True, options="N000MNN", private=False,
+            playing=False, limit=6,
+            players=[SimpleNamespace(member="captain")],
+        )}
+        bot.navigate()
+        self.assertEqual(bot.pending, "join")
+        self.assertEqual(bot.lobby.sent[-1], (
+            "Channel_GameJoinRoomToS",
+            dict(member="Tet4Bot", room=12),
+        ))
+
     def test_seed_and_search_are_repeatable(self):
         first, second = Bag(7), Bag(7)
         order = [first.next() for _ in range(14)]
