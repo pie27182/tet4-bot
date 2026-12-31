@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 import time
 import unittest
@@ -11,6 +12,7 @@ from tests.support import ServerTest
 from tet4bot import items, model
 from tet4bot.adaptive import Adaptation
 from tet4bot.attack import CLEARS, COMBOS, clear_kind, lines_sent
+from tet4bot.credentials import (credential_path, load_password, password_for, save_password)
 from tet4bot.bot import Bot, OUT, START
 from tet4bot.engine import Bag, Board, Falling, GameRandom, Placement, plan
 from tet4bot.protocol import (SHARED_BAG, Failure, board_recipient, confirmed_piece_seed,
@@ -113,6 +115,37 @@ class EngineTest(unittest.TestCase):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)
         self.assertEqual((bot.ppm, bot.auto_start), (120, True))
         self.assertFalse(hasattr(bot, "mode"))
+
+    def test_generated_password_is_private_saved_and_reused(self):
+        old = os.environ.pop("TET4_BOT_PASSWORD", None)
+        try:
+            with TemporaryDirectory() as directory:
+                password, register, should_save = password_for(
+                    "tet4server.duckdns.org", "bot4test", root=directory)
+                self.assertTrue(register and should_save)
+                self.assertGreaterEqual(len(password), 24)
+                path = save_password("tet4server.duckdns.org", "bot4test", password,
+                                     root=directory)
+                self.assertEqual(path, credential_path("tet4server.duckdns.org", "bot4test",
+                                                       root=directory))
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(load_password("tet4server.duckdns.org", "bot4test",
+                                               root=directory), password)
+                again = password_for("tet4server.duckdns.org", "bot4test", root=directory)
+                self.assertEqual(again, (password, False, False))
+                other = save_password("tet4server.duckdns.org", "bot5test", "another-password",
+                                      root=directory)
+                self.assertNotEqual(other, path)
+                self.assertEqual(load_password("tet4server.duckdns.org", "bot4test",
+                                               root=directory), password)
+                os.environ["TET4_BOT_PASSWORD"] = "env-password"
+                self.assertEqual(password_for("tet4server.duckdns.org", "bot4test",
+                                              root=directory),
+                                 ("env-password", False, True))
+        finally:
+            os.environ.pop("TET4_BOT_PASSWORD", None)
+            if old is not None:
+                os.environ["TET4_BOT_PASSWORD"] = old
 
     def test_hold_swaps_the_piece_and_preserves_the_queue(self):
         bot = Bot("127.0.0.1", 1, "bot", "Tet4Bot", tls=False)

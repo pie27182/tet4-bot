@@ -13,11 +13,18 @@ git clone https://github.com/pie27182/tet4-server.git
 git clone https://github.com/pie27182/tet4-bot.git
 export PYTHONPATH="$PWD/tet4-server${PYTHONPATH:+:$PYTHONPATH}"
 cd tet4-bot
-python3 -m tet4bot --host YOUR_SERVER --account tet4bot --nick Tet4Bot --register
+python3 -m tet4bot --host YOUR_SERVER --account tet4bot --nick Tet4Bot
 ```
 
-The account password is prompted securely, or read from `TET4_BOT_PASSWORD` for service
-deployments. Use `--register` once for a fresh account and omit it on subsequent starts.
+No password prompt is needed. On the first start the bot generates a strong random
+password, creates the account, and saves the secret in a private file under
+`~/.config/tet4-bot/credentials/` (`0600` permissions; `$XDG_CONFIG_HOME` or
+`TET4_BOT_CONFIG_DIR` may move the directory). Later starts read that file automatically.
+For an already existing account whose password is not saved yet, set `TET4_BOT_PASSWORD`
+once; after a successful login the bot remembers it there. An explicit environment
+password overrides the stored one. Use `--register` only when creating a new account with
+an explicit `TET4_BOT_PASSWORD`.
+
 The account service uses verified TLS by default. For a test server bound to a loopback
 address and started without TLS, use `--host 127.0.0.1 --local-plaintext`. The process
 uses the directory on 15000, the advertised channel/game ports, and the account and

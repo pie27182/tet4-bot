@@ -2,12 +2,11 @@
 
 import argparse
 import asyncio
-import getpass
 import ipaddress
 import logging
-import os
 
 from .bot import Bot
+from .credentials import credential_path, password_for, save_password
 from .protocol import Failure
 from .tbp import find_engine
 
@@ -24,7 +23,8 @@ def main():
                         help="Cold Clear TBP executable (default: auto-detect cc-tbp)")
     parser.add_argument("--speed", type=int, choices=range(10, 121), default=120, metavar="PPM")
     parser.add_argument("--seed", type=int, help="override the local game seed for a replay")
-    parser.add_argument("--register", action="store_true")
+    parser.add_argument("--register", action="store_true",
+                        help="create the account (automatic when no password is saved)")
     parser.add_argument("--local-plaintext", action="store_true", help="only for a loopback test server")
     args = parser.parse_args()
     if args.local_plaintext:
@@ -35,15 +35,31 @@ def main():
         if not loopback:
             parser.error("--local-plaintext requires a loopback address")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    password = os.environ.get("TET4_BOT_PASSWORD") or getpass.getpass("Tet4 account password: ")
+    password, generated, should_save = password_for(args.host, args.account)
+    register = args.register or generated
+
+    def remember(value):
+        path = save_password(args.host, args.account, value)
+        log.info("Saved password for %s@%s in %s", args.account, args.host, path)
+
+    log = logging.getLogger("tet4bot")
     bot = Bot(args.host, args.channel, args.account, args.nick, args.controller,
               tls=False if args.local_plaintext else True, seed=args.seed,
               speed=args.speed, engine=find_engine(args.engine))
     try:
-        asyncio.run(bot.run(password, register=args.register))
+        asyncio.run(bot.run(password, register=register,
+                            remember=remember if should_save else None))
     except KeyboardInterrupt:
         return
-    except (Failure, OSError, EOFError, ValueError) as error:
+    except Failure as error:
+        hint = ""
+        if register and not should_save:
+            hint = "\nIf this account already exists, set TET4_BOT_PASSWORD once; it will be remembered."
+        elif register:
+            hint = ("\nIf the account already exists, remove "
+                    f"{credential_path(args.host, args.account)} or set TET4_BOT_PASSWORD once.")
+        parser.exit(1, f"tet4-bot: {error}{hint}\n")
+    except (OSError, EOFError, ValueError) as error:
         parser.exit(1, f"tet4-bot: {error}\n")
 
 

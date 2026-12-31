@@ -85,13 +85,15 @@ class Bot:
         self.blind = 0
         self.bomb_at = 0
 
-    async def run(self, password, register=False):
+    async def run(self, password, register=False, remember=None):
         tasks = []
         try:
             _, writer, account = await json_request(
                 self.host, self.tls, op="register" if register else "login",
                 name=self.account, password=password)
             writer.close()
+            if remember:
+                remember(password)
             arena, channel_id, address, port = await directory(self.host, self.channel)
             self.lobby = await Wire.open(address, port)
             events = self.lobby.events()
