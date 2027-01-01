@@ -18,6 +18,7 @@ from tet4bot.engine import Bag, Board, Falling, GameRandom, Placement, plan
 from tet4bot.protocol import (SHARED_BAG, Failure, board_recipient, confirmed_piece_seed,
                              json_request, send_json)
 from tet4bot.tbp import Engine, reachable
+from tet4bot.watched import LAYOUT, field
 
 
 class EngineTest(unittest.TestCase):
@@ -208,6 +209,14 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(live.piece, piece)
             self.assertTrue(board.fits(piece))
             self.assertFalse(board.fits(Placement(piece.kind, piece.rotation, piece.x, piece.y + 1)))
+
+    def test_the_field_for_those_who_watch(self):
+        board = Board().rise((3,))
+        shown = LAYOUT.unpack(field(2, board, Placement(1, 0, 3, -1), {}, 2, deque([0] * 9), None, [5]))
+        mark, _, first, seat, cells, piece, x, y, following, hold, items_, count, last = shown
+        self.assertEqual((mark, first, seat, x, y, count, last), (b"HOC2", 1, 2, 3, -1, 1, 1))
+        self.assertEqual(cells, bytes(190) + bytes([15] * 3 + [0] + [15] * 6))
+        self.assertEqual((sum(map(bool, piece)), following[:16].count(5), hold), (4, 4, bytes(16)))
 
     def test_four_lines_are_cleared(self):
         rows = Board().rows[:-4] + ((1,) * 4 + (0,) + (1,) * 5,) * 4
@@ -412,10 +421,13 @@ for line in sys.stdin:
         captain.room.say("Room_OrderTypeTeamSetAutoTetris", seat=2, team=1)
         team = await captain.room.hear("Room_OrderTypeChangeTeamTetris")
         self.assertEqual((team.seat, team.team), (2, 1))
+        captain.room.say("Room_AlterRoomToS", title="room", options="Y010MNN")   # as the client's
+        await self.eventually(lambda: bot.room_options.startswith("Y01"))
         captain.room.say("Room_OrderTypeLetsGameStartTetris",
                          players=["captain", "sidekick", "Tet4Bot", "", "", ""],
                          teams=[2, 1, 1, 0, 0, 0])
         await self.eventually(lambda: bot.round_active and bot.item_round)
+        self.assertIn(2, bot.players)
         sidekick.room.say("Room_OrderTypeGarbageSendTetris", seat=1, _1=3, _2=4, _3=2)
         await captain.room.hear("Room_OrderTypeGarbageSendTetris")
         captain.room.say("Room_OrderTypeItemUseTetris", seat=0, _1=2, _2=0, _4=1)

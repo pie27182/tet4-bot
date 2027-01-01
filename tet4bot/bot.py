@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from base64 import b64encode
 from collections import deque
 
 from . import items, model
@@ -13,8 +14,10 @@ from .engine import HIDDEN, LOOKAHEAD, TON, Bag, Board, Falling, Placement
 from .protocol import (SHARED_BAG, Failure, Wire, board_recipient, check, confirmed_piece_seed,
                        directory, json_request, offer_piece_seed, send_json)
 from .tbp import Engine
+from .watched import field
 
 log = logging.getLogger("tet4bot")
+FIELD_PAUSE, UNWATCHED_PAUSE = .065, 2          # as the launcher's (tools/friends.py of the server)
 START = "Room_OrderTypeLetsGameStartOkTetris"
 END = "Room_OrderTypeLetsGameEndTetrisToC"
 OUT = "Room_OrderTypeIWillDieTetris"
@@ -31,7 +34,8 @@ ITEM_MESSAGES = ("Room_OrderTypeItemUseTetris", "Room_OrderTypeItemReflectTetris
 
 
 def supported(options):
-    return len(options) >= 5 and options[:3] in ("N00", "Y00") and options[4] == "M"
+    """Items or none, and no map; the third letter is 1 once the room plays in teams."""
+    return len(options) >= 5 and options[0] in "NY" and options[1] == "0" and options[4] == "M"
 
 
 class Bot:
@@ -70,6 +74,7 @@ class Bot:
         self.room_change_at = 0
         self.start_attempt_at = 0
         self.auto_start = True
+        self.unwatched = self.shown = 0
         self.held = None
         self.board = self.falling = None
         self.cleared_lines = self.longest_combo = 0
@@ -119,7 +124,8 @@ class Bot:
                 self.host, self.tls, op="friends", name=self.account, ticket=account["ticket"])
             log.info("%s connected to channel %s", self.nickname, self.channel)
             tasks = [asyncio.create_task(coro) for coro in (
-                self.read_lobby(events), self.read_whispers(reader), self.follow_loop())]
+                self.read_lobby(events), self.read_whispers(reader), self.follow_loop(),
+                self.show_field())]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
@@ -437,6 +443,23 @@ class Bot:
                 body = json.loads(line)
                 if body.get("event") == "whisper":
                     self.command("whisper", body["name"], body["text"])
+                elif body.get("event") == "unwatched":
+                    self.unwatched = time.monotonic() + UNWATCHED_PAUSE
+
+    async def show_field(self):
+        """The launchers of those who sit a game out show every field, or none (PROTOCOL.md of
+        the server, section 12)."""
+        told = None
+        while True:
+            await asyncio.sleep(FIELD_PAUSE)
+            if (self.board is None or self.seat not in self.players
+                    or time.monotonic() < self.unwatched):
+                continue
+            now = field(self.seat, self.board, self.falling and self.falling.piece, self.marks,
+                        self.upcoming, self.preview, self.held, self.inventory)
+            if now != told or time.monotonic() > self.shown + 1:
+                send_json(self.whisper, op="field", field=b64encode(now).decode())
+                told, self.shown = now, time.monotonic()
 
     async def enter_room(self, reply):
         wire = await Wire.open(reply.game_host, reply.game_port)
